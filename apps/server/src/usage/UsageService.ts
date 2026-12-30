@@ -1,5 +1,6 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- A synchronous digest inside the pure usage summary builder.
 import * as NodeCrypto from "node:crypto";
+import * as NodeOS from "node:os";
 import {
   defaultInstanceIdForDriver,
   ProviderInstanceId,
@@ -71,6 +72,7 @@ import {
   type RateTable,
   sameRateTable,
 } from "./usagePricing.ts";
+import { makeUsageFolderResolver, type UsageProjectFolders } from "./usageFolders.ts";
 import { piLaunchSessionDir } from "@t3tools/provider-pi/server/usage";
 import {
   DESKTOP_HOST_SCOPE_ENV,
@@ -172,6 +174,9 @@ const encodePersistedSummaryCache = Schema.encodeEffect(
   Schema.fromJsonString(PersistedSummaryCacheFile),
 );
 
+const decodeFolderPaths = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Array(Schema.String)),
+);
 const ScanCacheJson = Schema.fromJsonString(Schema.Unknown);
 const decodeScanCacheFile = Schema.decodeUnknownEffect(ScanCacheJson);
 
@@ -390,6 +395,34 @@ export const make = Effect.gen(function* () {
       ),
     ),
     Effect.withSpan("UsageService.readT3Sessions"),
+  );
+  const readProjectFolders = sql<{
+    readonly workspaceRoot: string;
+    readonly trackedFolders: string | null;
+  }>`
+    SELECT
+      workspace_root AS "workspaceRoot",
+      (
+        SELECT json_group_array(json_extract(folder.value, '$.path'))
+        FROM json_each(tracked_folders_json) AS folder
+      ) AS "trackedFolders"
+    FROM projection_projects
+    WHERE deleted_at IS NULL
+    ORDER BY workspace_root
+  `.pipe(
+    readOnly,
+    Effect.map((rows): readonly UsageProjectFolders[] =>
+      rows.map(({ workspaceRoot, trackedFolders }) => ({
+        workspaceRoot,
+        trackedFolders: Option.getOrElse(decodeFolderPaths(trackedFolders ?? "[]"), () => []),
+      })),
+    ),
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Could not read project folders for usage", cause).pipe(
+        Effect.as<readonly UsageProjectFolders[]>([]),
+      ),
+    ),
+    Effect.withSpan("UsageService.readProjectFolders"),
   );
   const hostScope = hostEnvironment[DESKTOP_HOST_SCOPE_ENV]?.trim();
   // A mount or a directory's on-disk name does not change under a running server.
@@ -1173,6 +1206,7 @@ export const make = Effect.gen(function* () {
     usageHistoryRetentionDays: settings.usageHistoryRetentionDays,
     usagePriceOverrides: settings.usagePriceOverrides,
     usageModelAliases: settings.usageModelAliases,
+    usageFolderCorrections: settings.usageFolderCorrections,
     providerInstances: Object.entries(settings.providerInstances)
       .map(([id, instance]) => {
         const instanceConfig =
@@ -2368,6 +2402,12 @@ export const make = Effect.gen(function* () {
       providerRateModels.get(provider)?.(model);
 
     const t3Sessions = yield* readT3Sessions;
+    const projectFolders = yield* readProjectFolders;
+    const folderOf = makeUsageFolderResolver(
+      projectFolders,
+      NodeOS.tmpdir(),
+      settings.usageFolderCorrections,
+    );
     const aggregator = new UsageAggregator({
       timeZone: input.timeZone,
       sinceDay: input.sinceDay,
@@ -2380,6 +2420,7 @@ export const make = Effect.gen(function* () {
       rateModel: rateModelResolver,
       ...(input.modelFilter === undefined ? {} : { modelFilter: input.modelFilter }),
       t3Sessions,
+      folderOf,
     });
 
     let resolvedAny = false;
@@ -2480,6 +2521,8 @@ export const make = Effect.gen(function* () {
           settings.usagePriceOverrides,
           settings.usageModelAliases,
           input.modelFilter ?? null,
+          projectFolders,
+          settings.usageFolderCorrections,
         ])
       : "";
     const rollupDayFormatter = isDaily ? makeUsageDayFormatter(input.timeZone) : undefined;
@@ -2497,6 +2540,7 @@ export const make = Effect.gen(function* () {
           priceOverrides,
           modelAliases,
           rateModel: rateModelResolver,
+          folderOf,
           ...(input.modelFilter === undefined ? {} : { modelFilter: input.modelFilter }),
         },
         rollupDayFormatter,

@@ -265,3 +265,34 @@ it("counts a forked session's shared usage once, as T3 Code's when it ran either
   expect(bucket?.records).toBe(2);
   expect(bucket?.t3CostUsd).toBeCloseTo(bucket!.costUsd / 2);
 });
+
+describe("folders", () => {
+  const folderOf = (cwd: string) => cwd.split("/").slice(0, 2).join("/");
+  const records = [
+    record({ cwd: "/shop/web" }),
+    record({ cwd: "/shop/api" }),
+    record({ cwd: "/clock" }),
+    record(),
+  ];
+  const window = { timeZone: "UTC", sinceDay: "2026-08-01", untilDay: "2026-08-31", rates };
+  const counts = (aggregator: UsageAggregator) =>
+    aggregator.finish().buckets.map((bucket) => [bucket.folder, bucket.model, bucket.records]);
+  const expected = [
+    [undefined, "claude-fable-5", 1],
+    ["/clock", "claude-fable-5", 1],
+    ["/shop", "claude-fable-5", 2],
+  ];
+
+  it("keeps each folder's usage apart", () => {
+    const aggregator = new UsageAggregator({ ...window, folderOf });
+    for (const item of records) aggregator.add(item, "/home/.claude/projects");
+    expect(counts(aggregator)).toEqual(expected);
+  });
+
+  it("keeps them apart in rolled-up files too", () => {
+    const aggregator = new UsageAggregator({ ...window, folderOf });
+    const rollup = preAggregateFileRecords(records, { timeZone: "UTC", rates, folderOf });
+    for (const bucket of rollup.buckets) aggregator.addPreAggregated(bucket);
+    expect(counts(aggregator)).toEqual(expected);
+  });
+});

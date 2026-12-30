@@ -125,6 +125,8 @@ export interface AggregateOptions {
   readonly rateModel?: (provider: UsageRecord["provider"], model: string) => string | undefined;
   readonly modelFilter?: UsageModelFilter;
   readonly resolution?: UsageResolution;
+  /** Maps a record's working directory to the folder its usage counts for. */
+  readonly folderOf?: (cwd: string) => string;
   readonly sinceTimeMs?: number;
   readonly untilTimeMs?: number;
   /** Sessions T3 Code ran, by the provider's own id. Claude's subagents carry their parent's. */
@@ -206,10 +208,18 @@ export function canonicalModelFilter(
   };
 }
 
+function folderOfRecord(
+  record: UsageRecord,
+  { folderOf }: Pick<AggregateOptions, "folderOf">,
+): string {
+  return record.cwd === undefined || folderOf === undefined ? "" : folderOf(record.cwd);
+}
+
 export interface PreAggregatedDayBucket {
   readonly day: UsageDay;
   readonly provider: UsageRecord["provider"];
   readonly model: string;
+  readonly folder: string;
   readonly totals: UsageTokenTotals;
   readonly costUsd: number;
   readonly cacheSavingsUsd: number;
@@ -233,7 +243,13 @@ export interface PreAggregatedFileRollup {
 
 export type PreAggregateOptions = Pick<
   AggregateOptions,
-  "timeZone" | "rates" | "priceOverrides" | "modelAliases" | "rateModel" | "modelFilter"
+  | "timeZone"
+  | "rates"
+  | "priceOverrides"
+  | "modelAliases"
+  | "rateModel"
+  | "modelFilter"
+  | "folderOf"
 >;
 
 /**
@@ -252,6 +268,7 @@ export function preAggregateFileRecords(
       readonly day: UsageDay;
       readonly provider: UsageRecord["provider"];
       readonly model: string;
+      readonly folder: string;
       readonly bucket: MutableBucket;
     }
   >();
@@ -275,20 +292,23 @@ export function preAggregateFileRecords(
           ? { ...rest, model: aliasedModel }
           : { ...rest, model: aliasedModel, rateModel };
     }
+    const folder = folderOfRecord(record, options);
     let entry = previous;
     if (
       entry === undefined ||
       entry.day !== day ||
       entry.provider !== record.provider ||
-      entry.model !== record.model
+      entry.model !== record.model ||
+      entry.folder !== folder
     ) {
-      const key = `${day}\u0000${record.provider}\u0000${record.model}`;
+      const key = `${day}\u0000${record.provider}\u0000${record.model}\u0000${folder}`;
       entry = buckets.get(key);
       if (entry === undefined) {
         entry = {
           day: day as UsageDay,
           provider: record.provider,
           model: record.model,
+          folder,
           bucket: {
             totals: { ...EMPTY_TOTALS },
             costUsd: 0,
@@ -315,11 +335,12 @@ export function preAggregateFileRecords(
     if (sessionId.length > 0) entry.bucket.sessions.add(sessionId);
   }
   const result: PreAggregatedDayBucket[] = [];
-  for (const { day, provider, model, bucket } of buckets.values()) {
+  for (const { day, provider, model, folder, bucket } of buckets.values()) {
     result.push({
       day,
       provider,
       model,
+      folder,
       totals: { ...bucket.totals },
       costUsd: bucket.costUsd,
       cacheSavingsUsd: bucket.cacheSavingsUsd,
@@ -487,6 +508,7 @@ export class UsageAggregator {
     readonly hourIndex: number;
     readonly provider: string;
     readonly model: string;
+    readonly folder: string;
     readonly source: string;
     readonly bucket: MutableBucket;
   } | null = null;
@@ -549,7 +571,14 @@ export class UsageAggregator {
     ) {
       return false;
     }
-    const bucket = this.#bucketFor(entry.day, -1, entry.provider, entry.model, sourcePath ?? "");
+    const bucket = this.#bucketFor(
+      entry.day,
+      -1,
+      entry.provider,
+      entry.model,
+      entry.folder,
+      sourcePath ?? "",
+    );
     const totals = bucket.totals;
     totals.uncachedInputTokens += entry.totals.uncachedInputTokens;
     totals.cachedInputTokens += entry.totals.cachedInputTokens;
@@ -609,7 +638,14 @@ export class UsageAggregator {
       this.#hourlyWindow === null
         ? -1
         : Math.floor((record.timestampMs - this.#hourlyWindow.sinceTimeMs) / HOUR_MS);
-    return this.#bucketFor(day, hourIndex, record.provider, record.model, source);
+    return this.#bucketFor(
+      day,
+      hourIndex,
+      record.provider,
+      record.model,
+      folderOfRecord(record, this.#options),
+      source,
+    );
   }
 
   #ranByT3(sessionId: string): boolean {
@@ -640,6 +676,7 @@ export class UsageAggregator {
     hourIndex: number,
     provider: string,
     model: string,
+    folder: string,
     source: string,
   ): MutableBucket {
     const last = this.#lastBucket;
@@ -649,6 +686,7 @@ export class UsageAggregator {
       last.hourIndex === hourIndex &&
       last.provider === provider &&
       last.model === model &&
+      last.folder === folder &&
       last.source === source
     ) {
       return last.bucket;
@@ -656,7 +694,7 @@ export class UsageAggregator {
     const window = this.#hourlyWindow;
     const hourStart =
       window === null ? "" : new Date(window.sinceTimeMs + hourIndex * HOUR_MS).toISOString();
-    const key = `${day}\u0000${hourStart}\u0000${provider}\u0000${model}\u0000${source}`;
+    const key = `${day}\u0000${hourStart}\u0000${provider}\u0000${model}\u0000${folder}\u0000${source}`;
     let bucket = this.#buckets.get(key);
     if (bucket === undefined) {
       bucket = {
@@ -677,7 +715,7 @@ export class UsageAggregator {
       };
       this.#buckets.set(key, bucket);
     }
-    this.#lastBucket = { day, hourIndex, provider, model, source, bucket };
+    this.#lastBucket = { day, hourIndex, provider, model, folder, source, bucket };
     return bucket;
   }
 
@@ -691,7 +729,9 @@ export class UsageAggregator {
       const [day = "", hourStart = "", provider = ""] = key.split("\u0000", 3);
       const modelStart = day.length + hourStart.length + provider.length + 3;
       const sourceSeparator = key.lastIndexOf("\u0000");
-      const model = key.slice(modelStart, sourceSeparator);
+      const folderSeparator = key.lastIndexOf("\u0000", sourceSeparator - 1);
+      const model = key.slice(modelStart, folderSeparator);
+      const folder = key.slice(folderSeparator + 1, sourceSeparator);
       const sourcePath = key.slice(sourceSeparator + 1);
       const category = bucket.categoryCostUsd;
       const fastCostUsd = roundUsd(bucket.fastCostUsd);
@@ -704,6 +744,7 @@ export class UsageAggregator {
         provider: provider as UsageBucket["provider"],
         model,
         ...(sourcePath === "" ? {} : { sourcePath }),
+        ...(folder === "" ? {} : { folder }),
         totals: { ...bucket.totals },
         costUsd: bucket.costUsd,
         ...(t3CostUsd === 0 ? {} : { t3CostUsd }),
@@ -736,7 +777,8 @@ export class UsageAggregator {
         a.day.localeCompare(b.day) ||
         (a.hourStart ?? "").localeCompare(b.hourStart ?? "") ||
         a.provider.localeCompare(b.provider) ||
-        a.model.localeCompare(b.model),
+        a.model.localeCompare(b.model) ||
+        (a.folder ?? "").localeCompare(b.folder ?? ""),
     );
 
     return {

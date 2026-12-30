@@ -2317,6 +2317,46 @@ describe("UsageService", () => {
     }),
   );
 
+  it.effect("counts unchanged transcripts for another folder when its path is corrected", () =>
+    Effect.gen(function* () {
+      const { transcript, settings, home } = yield* setup;
+      yield* Effect.promise(() =>
+        NodeFSP.writeFile(
+          transcript,
+          claudeLine(1, 5).replace("{", '{"cwd":"/work/shop/api",') +
+            claudeLine(2, 7).replace("{", '{"cwd":"/work/shop/web",'),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const settingsService = yield* ServerSettings.ServerSettingsService;
+        const service = yield* UsageService.make;
+        const folders = Effect.map(service.readSummary(WINDOW), (summary) =>
+          summary.buckets
+            .map((bucket) => `${bucket.folder} ${bucket.totals.outputTokens}`)
+            .toSorted(),
+        );
+        assert.deepStrictEqual(yield* folders, ["/work/shop/api 5", "/work/shop/web 7"]);
+        yield* settingsService.updateSettings({
+          usageFolderCorrections: { "/work/shop": "/work/shop" },
+        });
+        assert.deepStrictEqual(yield* folders, ["/work/shop 12"]);
+        yield* settingsService.updateSettings({
+          usageFolderCorrections: { "/work/shop": null, "/work/shop/api": "/work/shop/web" },
+        });
+        assert.deepStrictEqual(yield* folders, ["/work/shop/web 12"]);
+        yield* settingsService.updateSettings({
+          usageFolderCorrections: { "/work/shop/api": null },
+        });
+        assert.deepStrictEqual(yield* folders, ["/work/shop/api 5", "/work/shop/web 7"]);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          layerService({ prefix: "usage-service-folder-corrections", home, settings }),
+        ),
+      );
+    }),
+  );
+
   it.effect("reprices unchanged transcripts when custom prices are added, edited, or removed", () =>
     Effect.gen(function* () {
       const { transcript, settings, home } = yield* setup;

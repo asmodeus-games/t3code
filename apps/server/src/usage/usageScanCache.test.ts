@@ -365,7 +365,7 @@ describe("scan cache round trip", () => {
     },
   );
 
-  it("re-parses a v14 Codex entry that skipped records and restarts a clean one when it grows", () => {
+  it("re-parses v14 Codex entries, which lack working directories", () => {
     const codex = (malformedRecords: readonly number[]): CachedFile => ({
       size: 10,
       mtimeMs: 100,
@@ -389,9 +389,9 @@ describe("scan cache round trip", () => {
       size: -1,
       position: { resumeOffset: 0, guardLength: 0, guardHash: 0, state: null },
     });
-    // Served while unchanged, but its state predates the latest snapshot time, so it cannot resume.
     expect(restored.get("/clean-codex.jsonl")).toEqual({
       ...codex([]),
+      size: -1,
       position: { resumeOffset: 0, guardLength: 0, guardHash: 0, state: null },
     });
     // The migrated entries persist without a state and load again under the current version.
@@ -473,5 +473,24 @@ describe("scan cache round trip", () => {
     expect(
       decodeScanCache({ version: 999, models: [], sessions: [], files: {} }, TEST_FORMAT_MAP).size,
     ).toBe(0);
+  });
+});
+
+describe("working directories", () => {
+  it("survive a save", () => {
+    const records = [
+      record({ cwd: "/shop", dedupeKey: "a" }),
+      record({ cwd: "/clock", dedupeKey: "b", modelCalls: 3, cacheCreation1hTokens: 4 }),
+      record({ dedupeKey: "c" }),
+    ];
+    const saved = parse(makeScanCacheWriter()(cacheWith([["/a", 100, records]]), {}));
+    expect(decodeScanCache(saved, TEST_FORMAT_MAP).get("/a")?.records).toEqual(records);
+  });
+
+  it("makes transcripts saved without them be read again", () => {
+    const saved = parse(makeScanCacheWriter()(cacheWith([["/a", 100, [record()]]]), {}));
+    const entry = decodeScanCache({ ...saved, version: 23 }, TEST_FORMAT_MAP).get("/a");
+    expect(entry?.size).toBe(-1);
+    expect(entry?.records).toHaveLength(1);
   });
 });

@@ -63,6 +63,8 @@ export const UsageBucket = Schema.Struct({
   provider: UsageProviderKind,
   model: TrimmedNonEmptyString,
   sourcePath: Schema.optional(NonBlankString),
+  /** The project folder the usage ran in. Absent when the provider records none, and on older servers. */
+  folder: Schema.optional(NonBlankString),
   totals: UsageTokenTotals,
   costUsd: Schema.Number,
   /** The part of `costUsd` from sessions T3 Code is known to have run. Absent when there is none. */

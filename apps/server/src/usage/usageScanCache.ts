@@ -11,7 +11,7 @@ import { CLAUDE_SYNTHETIC_MODEL } from "../provider/Drivers/claudeUsage.ts";
 import { mergeUsageCopies } from "./usageAggregation.ts";
 import { GUARD_LENGTH, type TranscriptParsePosition } from "./usageTranscriptReader.ts";
 
-const USAGE_SCAN_CACHE_VERSION = 23 as const;
+const USAGE_SCAN_CACHE_VERSION = 24 as const;
 const SPEED_COMPATIBLE_SINCE_VERSION = 4;
 
 /**
@@ -19,9 +19,10 @@ const SPEED_COMPATIBLE_SINCE_VERSION = 4;
  * replace it, dropping saved usage for deleted transcripts. Separate files keep
  * the newer one; older files are removed once it is saved.
  */
-export const SCAN_CACHE_FILE_NAME = "usage-scan-cache-v23.json";
+export const SCAN_CACHE_FILE_NAME = "usage-scan-cache-v24.json";
 /** Older versions that saved a `.changes` file next to their snapshot. */
 export const LEGACY_SCAN_CACHE_FILE_NAMES_WITH_CHANGES = [
+  "usage-scan-cache-v23.json",
   "usage-scan-cache-v22.json",
   "usage-scan-cache-v21.json",
   "usage-scan-cache-v20.json",
@@ -91,6 +92,7 @@ export function shareClaudeRecords(
       saved !== undefined &&
       saved.timestampMs === record.timestampMs &&
       saved.model === record.model &&
+      saved.cwd === record.cwd &&
       saved.speed === record.speed &&
       saved.rateModel === record.rateModel &&
       saved.modelCalls === record.modelCalls &&
@@ -135,6 +137,7 @@ type SerializedRecord = readonly [
   unresolvedServiceTierTurnId?: string | null,
   cacheCreation1hTokens?: number,
   modelCalls?: number,
+  cwdIndex?: number,
 ];
 
 interface SerializedFile {
@@ -159,18 +162,28 @@ interface SerializedCache {
   readonly version: number;
   readonly models: readonly string[];
   readonly sessions: readonly string[];
+  readonly cwds?: readonly string[];
   readonly files: Readonly<Record<string, SerializedFile>>;
 }
 
 interface InternTables {
   readonly models: string[];
   readonly sessions: string[];
+  readonly cwds: string[];
   readonly modelIndex: Map<string, number>;
   readonly sessionIndex: Map<string, number>;
+  readonly cwdIndex: Map<string, number>;
 }
 
 function makeInternTables(): InternTables {
-  return { models: [], sessions: [], modelIndex: new Map(), sessionIndex: new Map() };
+  return {
+    models: [],
+    sessions: [],
+    cwds: [],
+    modelIndex: new Map(),
+    sessionIndex: new Map(),
+    cwdIndex: new Map(),
+  };
 }
 
 function intern(table: string[], index: Map<string, number>, value: string): number {
@@ -203,17 +216,24 @@ function serializeFile(
     record.rateModel === undefined
       ? null
       : intern(tables.models, tables.modelIndex, record.rateModel),
-    ...(record.modelCalls !== undefined && record.modelCalls > 1
+    ...(record.cwd !== undefined
       ? ([
           record.unresolvedServiceTierTurnId ?? null,
           record.cacheCreation1hTokens ?? 0,
-          record.modelCalls,
+          record.modelCalls ?? 1,
+          intern(tables.cwds, tables.cwdIndex, record.cwd),
         ] as const)
-      : record.cacheCreation1hTokens !== undefined
-        ? ([record.unresolvedServiceTierTurnId ?? null, record.cacheCreation1hTokens] as const)
-        : record.unresolvedServiceTierTurnId !== undefined
-          ? ([record.unresolvedServiceTierTurnId] as const)
-          : ([] as const)),
+      : record.modelCalls !== undefined && record.modelCalls > 1
+        ? ([
+            record.unresolvedServiceTierTurnId ?? null,
+            record.cacheCreation1hTokens ?? 0,
+            record.modelCalls,
+          ] as const)
+        : record.cacheCreation1hTokens !== undefined
+          ? ([record.unresolvedServiceTierTurnId ?? null, record.cacheCreation1hTokens] as const)
+          : record.unresolvedServiceTierTurnId !== undefined
+            ? ([record.unresolvedServiceTierTurnId] as const)
+            : ([] as const)),
   ];
   // Only reference earlier files in this document. A .changes file must stand alone.
   const rows: (SerializedRecord | CopyRange)[] = [];
@@ -282,6 +302,7 @@ export function makeScanCacheWriter(): (
       piCacheWrite1h: true,
       models: tables.models,
       sessions: tables.sessions,
+      cwds: tables.cwds,
     });
     yield `},${tail.slice(1)}`;
   }
@@ -384,6 +405,7 @@ export function decodeScanCache(
   if (!root.sessions.every((value) => typeof value === "string")) return cache;
   const models = root.models as readonly string[];
   const sessions = root.sessions as readonly string[];
+  const cwds: readonly unknown[] = isRecordArray(root.cwds) ? root.cwds : [];
 
   // Reject entire corrupt entries; partial survivors would appear warm and hide usage until the file changes.
   const decodeRecords = (
@@ -486,6 +508,7 @@ export function decodeScanCache(
         speed: UsageSpeed;
         modelCalls?: number;
         unresolvedServiceTierTurnId?: string;
+        cwd?: string;
         dedupeKey: string | null;
       } = {
         provider,
@@ -514,6 +537,11 @@ export function decodeScanCache(
       if (rateModel !== undefined) record.rateModel = rateModel;
       if (cacheCreation1h > 0) record.cacheCreation1hTokens = cacheCreation1h;
       if (calls > 1) record.modelCalls = calls;
+      if (row.length > 15) {
+        const cwd = typeof row[15] === "number" ? cwds[row[15]] : undefined;
+        if (typeof cwd !== "string") return null;
+        record.cwd = cwd;
+      }
       if (supportsUnresolvedTier && unresolvedServiceTierTurnId != null) {
         record.unresolvedServiceTierTurnId = unresolvedServiceTierTurnId;
       }
@@ -563,21 +591,16 @@ export function decodeScanCache(
     // Keep history for deleted rollouts, but re-parse incompatible reducer state: v13 1h cache
     // writes, v14 Codex ledgers, v15 rewound Codex counters, v17 time-keyed Grok turns, v18 Grok
     // modelCalls, v19 Claude thinking tokens, v21 Grok negative model costs, `grokTurnFallback`
-    // all-zero Grok model counts, `piCacheWrite1h` Pi one-hour cache writes.
+    // all-zero Grok model counts, `piCacheWrite1h` Pi one-hour cache writes, v24 working directories.
     const legacy =
-      (entry.p === "claude" && version < 19) ||
+      (entry.p === "claude" && version < 24) ||
       (entry.p === "grok" && (version < 21 || root.grokTurnFallback !== true)) ||
       (entry.p === "pi" && root.piCacheWrite1h !== true) ||
-      (format.state !== undefined &&
-        (version < 6 ||
-          (entry.p === "codex" && (version < 14 || (version < 15 && malformedCount > 0)))));
+      (format.state !== undefined && (version < 6 || (entry.p === "codex" && version < 24)));
     // A corrupt state disqualifies the entry: resuming with it would attach
     // appended usage to the wrong model or replay fork-copied history.
     if (!legacy && !isValidState.get(entry.p)?.(entry.cs)) continue;
-    // Before v16 a Codex baseline can lack the time of its latest move, or carry an older one,
-    // and that time keeps a re-emitted older snapshot from billing twice. A grown file re-parses
-    // whole instead of resuming.
-    const resumable = !legacy && !undated && !(entry.p === "codex" && version < 16);
+    const resumable = !legacy && !undated;
 
     const provider = entry.p;
     const sessionId = typeof entry.session === "number" ? sessions[entry.session] : undefined;

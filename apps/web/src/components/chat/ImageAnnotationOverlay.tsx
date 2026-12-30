@@ -8,8 +8,26 @@ import {
 import type { PreviewAnnotationPoint, PreviewAnnotationRect } from "@t3tools/contracts/ipc";
 import { resolveEventKeys } from "@t3tools/shared/keybindingMatching";
 import { useGT } from "gt-react";
-import { EraserIcon, MoveUpRightIcon, PencilIcon, TypeIcon, Undo2Icon } from "lucide-react";
-import { use, useEffect, useEffectEvent, useRef, useState, type PointerEvent } from "react";
+import {
+  CircleIcon,
+  EraserIcon,
+  MinusIcon,
+  MoveUpRightIcon,
+  PencilIcon,
+  SquareIcon,
+  TypeIcon,
+  Undo2Icon,
+} from "lucide-react";
+import {
+  use,
+  useEffect,
+  useEffectEvent,
+  useImperativeHandle,
+  useRef,
+  useState,
+  type PointerEvent,
+  type Ref,
+} from "react";
 
 import { isContextMenuOpen } from "../../contextMenuFallback";
 import { createCanvas, readImageColorSpace } from "../../lib/imageCanvas";
@@ -24,7 +42,15 @@ import { ZoomableImageNaturalSize } from "./ZoomableImage";
 import { isPressMove } from "~/lib/pressPointer";
 import { textDirection } from "~/textDirection";
 
-const TOOL_SHORTCUTS = { d: "draw", e: "erase", a: "arrow", t: "text" } as const;
+const TOOL_SHORTCUTS = {
+  d: "draw",
+  e: "erase",
+  a: "arrow",
+  b: "box",
+  c: "circle",
+  l: "line",
+  t: "text",
+} as const;
 type AnnotationTool = (typeof TOOL_SHORTCUTS)[keyof typeof TOOL_SHORTCUTS];
 
 /** The stored result of an edit: the new bytes and a URL that shows them. */
@@ -41,6 +67,11 @@ export interface ImageAnnotationTarget {
   readonly save: (file: File) => Promise<EditedImage | null>;
 }
 
+export interface ImageAnnotationHandle {
+  /** Same as pressing Done. */
+  readonly done: () => void;
+}
+
 export interface ImageAnnotationStatus {
   readonly dirty: boolean;
   readonly saving: boolean;
@@ -53,7 +84,8 @@ type DrawnStroke = {
   readonly path: string;
 } & (
   | { readonly kind: "draw"; readonly bounds: PreviewAnnotationRect }
-  | { readonly kind: "arrow" }
+  | { readonly kind: "arrow" | "line" }
+  | { readonly kind: "box" | "circle"; readonly bounds: PreviewAnnotationRect }
 );
 
 interface TextLabel extends PreviewAnnotationPoint {
@@ -65,6 +97,9 @@ interface TextLabel extends PreviewAnnotationPoint {
   readonly text: string;
   readonly bounds: PreviewAnnotationRect;
 }
+
+/** Shapes a drag stretches between its start and end. */
+type DraggedKind = Exclude<DrawnStroke["kind"], "draw">;
 
 type Mark = DrawnStroke | TextLabel;
 
@@ -78,7 +113,7 @@ interface LabelDraft {
 }
 
 interface ActiveStroke {
-  readonly kind: "draw" | "arrow";
+  readonly kind: DrawnStroke["kind"];
   readonly pointerId: number;
   readonly pointerType: string;
   readonly color: string;
@@ -146,6 +181,56 @@ function arrowPath(
   const left = headPoint(angle - Math.PI / 7);
   const right = headPoint(angle + Math.PI / 7);
   return `M ${from.x} ${from.y} L ${tip.x} ${tip.y} M ${left.x} ${left.y} L ${tip.x} ${tip.y} L ${right.x} ${right.y}`;
+}
+
+function dragBounds(
+  from: PreviewAnnotationPoint,
+  to: PreviewAnnotationPoint,
+  image: { width: number; height: number },
+  equalSides: boolean,
+): PreviewAnnotationRect {
+  const clamp = (value: number, max: number) => Math.max(0, Math.min(value, max));
+  let width = Math.abs(clamp(to.x, image.width) - from.x);
+  let height = Math.abs(clamp(to.y, image.height) - from.y);
+  if (equalSides) {
+    // The larger side leads, up to the image's nearest edge in the drag's direction.
+    const side = Math.min(
+      Math.max(width, height),
+      to.x < from.x ? from.x : image.width - from.x,
+      to.y < from.y ? from.y : image.height - from.y,
+    );
+    width = side;
+    height = side;
+  }
+  return {
+    x: to.x < from.x ? from.x - width : from.x,
+    y: to.y < from.y ? from.y - height : from.y,
+    width,
+    height,
+  };
+}
+
+/** The path a drag draws, or `null` while it is too small to see. */
+function draggedPath(
+  kind: DraggedKind,
+  from: PreviewAnnotationPoint,
+  to: PreviewAnnotationPoint,
+  strokeWidth: number,
+  image: { width: number; height: number },
+  equalSides: boolean,
+): string | null {
+  if (kind === "arrow") return arrowPath(from, to, strokeWidth, image);
+  if (kind === "line") {
+    return Math.hypot(to.x - from.x, to.y - from.y) < strokeWidth
+      ? null
+      : `M ${from.x} ${from.y} L ${to.x} ${to.y}`;
+  }
+  const { x, y, width, height } = dragBounds(from, to, image, equalSides);
+  if (Math.hypot(width, height) < strokeWidth) return null;
+  if (kind === "box") return `M ${x} ${y} h ${width} v ${height} h ${-width} Z`;
+  const rx = width / 2;
+  const ry = height / 2;
+  return `M ${x} ${y + ry} a ${rx} ${ry} 0 1 0 ${width} 0 a ${rx} ${ry} 0 1 0 ${-width} 0 Z`;
 }
 
 function labelFont(size: number) {
@@ -283,12 +368,17 @@ export function ImageAnnotationOverlay({
   onStatusChange,
   onSaved,
   onExit,
+  doneLabel,
+  ref,
 }: {
   readonly target: ImageAnnotationTarget;
   readonly onStatusChange: (status: ImageAnnotationStatus) => void;
   readonly onSaved: (edited: EditedImage) => void;
   /** Leaves edit mode without changing the image. */
   readonly onExit: () => void;
+  /** Names what Done does where saving also does something else, such as adding to the chat. */
+  readonly doneLabel?: string | undefined;
+  readonly ref?: Ref<ImageAnnotationHandle> | undefined;
 }) {
   const gt = useGT();
   const ownerDocument = useOwnerWindow().document;
@@ -376,6 +466,8 @@ export function ImageAnnotationOverlay({
     onStatusChange({ dirty: true, saving: false });
   };
 
+  useImperativeHandle(ref, () => ({ done: () => void done() }));
+
   const handleKey = useEffectEvent((event: globalThis.KeyboardEvent) => {
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
     if (event.key === "Escape" && labelDraft && !isContextMenuOpen()) {
@@ -437,19 +529,23 @@ export function ImageAnnotationOverlay({
     event.preventDefault();
     const { x, y, scale } = toViewPoint(event);
     if (tool === "erase") {
-      const arrowId =
-        event.target instanceof SVGPathElement ? event.target.dataset.arrow : undefined;
-      const index = marks.findLastIndex((mark) => {
-        if (mark.kind === "arrow") return arrowId === String(mark.id);
-        if (arrowId !== undefined) return false;
-        const { bounds } = mark;
-        return (
-          x >= bounds.x &&
-          x <= bounds.x + bounds.width &&
-          y >= bounds.y &&
-          y <= bounds.y + bounds.height
-        );
+      const outlineId =
+        event.target instanceof SVGPathElement ? event.target.dataset.outline : undefined;
+      const isInside = (bounds: PreviewAnnotationRect) =>
+        x >= bounds.x &&
+        x <= bounds.x + bounds.width &&
+        y >= bounds.y &&
+        y <= bounds.y + bounds.height;
+      let index = marks.findLastIndex((mark) => {
+        if (mark.kind !== "draw" && mark.kind !== "text") return outlineId === String(mark.id);
+        return outlineId === undefined && isInside(mark.bounds);
       });
+      // A press inside a box or circle erases it, unless it hit something drawn in there.
+      if (index < 0) {
+        index = marks.findLastIndex(
+          (mark) => (mark.kind === "box" || mark.kind === "circle") && isInside(mark.bounds),
+        );
+      }
       if (index >= 0) commit(marks.filter((_, candidate) => candidate !== index));
       return;
     }
@@ -494,8 +590,15 @@ export function ImageAnnotationOverlay({
     const active = activeStrokeRef.current;
     if (!active || !isPressMove(active, event)) return;
     const { x, y } = toViewPoint(event);
-    if (active.kind === "arrow") {
-      const path = arrowPath(active.geometry.points[0]!, { x, y }, active.width, naturalSize);
+    if (active.kind !== "draw") {
+      const path = draggedPath(
+        active.kind,
+        active.geometry.points[0]!,
+        { x, y },
+        active.width,
+        naturalSize,
+        event.shiftKey,
+      );
       active.path.setAttribute("d", path ?? "");
       return;
     }
@@ -513,10 +616,12 @@ export function ImageAnnotationOverlay({
     if (!active || active.pointerId !== event.pointerId) return;
     activeStrokeRef.current = null;
     active.group.remove();
+    const from = active.geometry.points[0]!;
+    const to = toViewPoint(event);
     const path =
-      active.kind === "arrow"
+      active.kind !== "draw"
         ? event.type === "pointerup" &&
-          arrowPath(active.geometry.points[0]!, toViewPoint(event), active.width, naturalSize)
+          draggedPath(active.kind, from, to, active.width, naturalSize, event.shiftKey)
         : active.geometry.points.length >= 2 &&
           [...active.closedPaths, openStrokePath(active.geometry)].join(" ");
     if (!path) {
@@ -527,9 +632,11 @@ export function ImageAnnotationOverlay({
     commit([
       ...marks,
       {
-        ...(active.kind === "arrow"
-          ? { kind: "arrow" }
-          : { kind: "draw", bounds: strokeBounds(active.geometry, active.width) }),
+        ...(active.kind === "arrow" || active.kind === "line"
+          ? { kind: active.kind }
+          : active.kind === "draw"
+            ? { kind: active.kind, bounds: strokeBounds(active.geometry, active.width) }
+            : { kind: active.kind, bounds: dragBounds(from, to, naturalSize, event.shiftKey) }),
         id: nextMarkIdRef.current,
         color: active.color,
         width: active.width,
@@ -559,11 +666,11 @@ export function ImageAnnotationOverlay({
         role="img"
         className={cn(
           "absolute inset-0 size-full touch-none rounded-lg",
-          tool === "draw" || tool === "arrow"
-            ? "cursor-crosshair"
-            : tool === "text"
-              ? "cursor-text"
-              : "cursor-pointer",
+          tool === "text"
+            ? "cursor-text"
+            : tool === "erase"
+              ? "cursor-pointer"
+              : "cursor-crosshair",
         )}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
@@ -579,7 +686,7 @@ export function ImageAnnotationOverlay({
           ) : (
             <path
               key={mark.id}
-              data-arrow={mark.kind === "arrow" ? mark.id : undefined}
+              data-outline={mark.kind === "draw" ? undefined : mark.id}
               d={mark.path}
               stroke={mark.color}
               strokeWidth={mark.width}
@@ -648,6 +755,18 @@ export function ImageAnnotationOverlay({
               <MoveUpRightIcon />
               <span className="max-lg:sr-only">{gt`Arrow`}</span>
             </ToggleGroupItem>
+            <ToggleGroupItem value="box" aria-label={gt`Draw a box (B)`}>
+              <SquareIcon />
+              <span className="max-lg:sr-only">{gt({ context: "drawing tool" })`Box`}</span>
+            </ToggleGroupItem>
+            <ToggleGroupItem value="circle" aria-label={gt`Draw a circle (C)`}>
+              <CircleIcon />
+              <span className="max-lg:sr-only">{gt({ context: "drawing tool" })`Circle`}</span>
+            </ToggleGroupItem>
+            <ToggleGroupItem value="line" aria-label={gt`Draw a line (L)`}>
+              <MinusIcon className="-rotate-45" />
+              <span className="max-lg:sr-only">{gt({ context: "drawing tool" })`Line`}</span>
+            </ToggleGroupItem>
             <ToggleGroupItem value="text" aria-label={gt`Add a text label (T)`}>
               <TypeIcon />
               <span className="max-lg:sr-only">{gt`Text`}</span>
@@ -704,7 +823,7 @@ export function ImageAnnotationOverlay({
             <span className="max-sm:sr-only">{gt`Undo`}</span>
           </Button>
           <Button ref={doneButtonRef} size="sm" onClick={() => void done()} disabled={saving}>
-            {gt`Done`}
+            {doneLabel ?? gt`Done`}
           </Button>
         </div>
         {failed ? (

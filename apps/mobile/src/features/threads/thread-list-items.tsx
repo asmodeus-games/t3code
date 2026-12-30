@@ -1,3 +1,5 @@
+import { formatTokenCount, threadTotalTokens } from "@t3tools/client-runtime/thread-token-totals";
+import type { OrchestrationV2ThreadTokenTotals } from "@t3tools/contracts/orchestrationV2";
 import {
   threadGroupRowLayout,
   type ThreadGroupDestination,
@@ -1336,6 +1338,7 @@ export const ThreadListPendingRow = memo(function ThreadListPendingRow(props: {
     environmentMachine: props.environmentMachine,
     agents: null,
     subagents: 0,
+    tokenTotals: undefined,
     timeLabel: "",
     metrics,
     tone: {
@@ -2408,6 +2411,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         }
       : null,
     subagents: thread.runningSubagentCount ?? 0,
+    tokenTotals: thread.tokenTotals,
     timeLabel,
     metrics,
     tone: {
@@ -2981,6 +2985,7 @@ export interface ThreadRowItemContent {
   } | null;
   /** Subagents the thread is running. */
   readonly subagents: number;
+  readonly tokenTotals: OrchestrationV2ThreadTokenTotals | undefined;
   readonly timeLabel: string;
   readonly metrics: ThreadRowMetrics;
   readonly tone: {
@@ -3210,6 +3215,12 @@ export function threadRowItemNode(
           <SymbolView name="robot" size={12} tintColorClassName={tone.icon} />
           <Text className={cn("font-mono text-xs", tone.text)}>{content.subagents}</Text>
         </View>
+      ) : null;
+    case "tokens":
+      return content.tokenTotals ? (
+        <Text className={cn("text-xs tabular-nums", tone.text)}>
+          {formatTokenCount(threadTotalTokens(content.tokenTotals), undefined)}
+        </Text>
       ) : null;
     case "time":
       return content.timeLabel ? (

@@ -5116,6 +5116,51 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       });
       const compacted = yield* projectionStore.getThreadProjection(threadId);
       assert.isUndefined(compacted.providerTurns[0]?.tokenUsage);
+
+      // A turn without counts must leave the total out rather than show zero.
+      assert.isUndefined((yield* projectionStore.getThreadShell(threadId))?.tokenTotals);
+      const usage = { usageScope: "main_agent", hasSubagents: false } as const;
+      const turns = [
+        {
+          ...usage,
+          usageStatus: "complete" as const,
+          inputTokens: 1_000,
+          cachedInputTokens: 800,
+          outputTokens: 50,
+          otherUsage: { inputTokens: 200, outputTokens: 10 },
+        },
+        { ...usage, usageStatus: "partial" as const, inputTokens: 300 },
+        { ...usage, usageStatus: "unavailable" as const },
+      ];
+      for (const [index, turnTokenUsage] of turns.entries()) {
+        yield* projectionStore.apply({
+          id: EventId.make(`event:provider-usage-reload:total:${index}`),
+          type: "provider-turn.updated",
+          threadId,
+          nodeId,
+          driver: opencode,
+          occurredAt: now,
+          payload: {
+            ...providerTurn,
+            id: ProviderTurnId.make(`provider-turn:provider-usage-reload:total:${index}`),
+            ordinal: index + 2,
+            status: "completed",
+            completedAt: now,
+            turnTokenUsage,
+          },
+        });
+      }
+      const expected = { inputTokens: 1_500, cachedInputTokens: 800, outputTokens: 60 };
+      const shell = yield* projectionStore.getThreadShell(threadId);
+      const listed = (yield* projectionStore.getShellSnapshot()).threads.find(
+        (thread) => thread.id === threadId,
+      );
+      const inMemory = ProjectionStore.threadShellFromProjection(
+        yield* projectionStore.getThreadProjection(threadId),
+      );
+      for (const source of [shell, listed, inMemory]) {
+        assert.deepEqual(source?.tokenTotals, expected);
+      }
     }),
   );
 

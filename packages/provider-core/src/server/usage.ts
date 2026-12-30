@@ -17,6 +17,8 @@ export interface UsageRecord {
   readonly model: string;
   readonly rateModel?: string;
   readonly sessionId: string;
+  /** The agent's working directory at the time, where the provider records one. */
+  readonly cwd?: string;
   readonly totals: UsageTokenTotals;
   /** The part of `totals.cacheCreationTokens` written with a 1-hour TTL. */
   readonly cacheCreation1hTokens?: number;
@@ -26,6 +28,18 @@ export interface UsageRecord {
   readonly modelCalls?: number;
   readonly unresolvedServiceTierTurnId?: string;
   readonly dedupeKey: string | null;
+}
+
+const directories = new Map<string, string>();
+
+/** One string per directory: thousands of records share each one, and every parsed line has its own copy. */
+export function usageCwd(value: unknown): { cwd?: string } {
+  if (typeof value !== "string" || value.length === 0) return {};
+  const known = directories.get(value);
+  if (known !== undefined) return { cwd: known };
+  if (directories.size >= 10_000) directories.clear();
+  directories.set(value, value);
+  return { cwd: value };
 }
 
 export const EMPTY_TOTALS: UsageTokenTotals = {

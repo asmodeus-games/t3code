@@ -7,6 +7,7 @@ import {
   Box,
   Maximize,
   MoreHorizontal,
+  Pencil,
   PictureInPicture2,
   Power,
   RotateCcw,
@@ -44,6 +45,7 @@ export function DeviceControlsRail(props: {
   controls: DeviceControls;
   screenshotPending: boolean;
   onScreenshot: () => void;
+  onMarkUp: () => void;
   toolsOpen: boolean;
   onTools: () => void;
   onFloat: () => void;
@@ -202,6 +204,16 @@ export function DeviceControlsRail(props: {
             </RailButton>
           </>
         ) : null}
+        {props.hostKind === "simlock" ? null : (
+          <RailButton
+            tooltipSide={popupSide}
+            label={gt`Mark up screenshot and add it to the chat`}
+            disabled={!view.streaming || props.screenshotPending}
+            onClick={props.onMarkUp}
+          >
+            <Pencil />
+          </RailButton>
+        )}
         {props.hostKind === "simlock" ? null : (
           <RailButton
             tooltipSide={popupSide}

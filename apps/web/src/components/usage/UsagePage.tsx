@@ -79,6 +79,7 @@ import {
 import { ScrollArea } from "../ui/scroll-area";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { AppRouteModal, AppRouteModalClose } from "../AppRouteModal";
+import { UsageFolderTable } from "./UsageFolderTable";
 import { Skeleton } from "../ui/skeleton";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
@@ -657,7 +658,8 @@ function UsageOverview({
   const gt = useGT();
   const locale = useLocale();
   const m = useMessages();
-  const [breakdown, setBreakdown] = useState<"model" | "time">("model");
+  const [pickedBreakdown, setBreakdown] = useState<"project" | "model" | "time" | null>(null);
+  const breakdown = pickedBreakdown ?? (metric === "tokens" ? "project" : "model");
   const shownHourly = shownWindow.resolution === "hour";
   const loading = usageLoading(showingKept, selectedEnvironments, refreshingUsage, hiddenProviders);
   // Copy the primitive; JSX reads of loading.partial would merge all derivations into one compiler cache
@@ -930,11 +932,12 @@ function UsageOverview({
             value={[breakdown]}
             onValueChange={(next) => {
               const value = next[0];
-              if (value === "model" || value === "time") setBreakdown(value);
+              if (value === "project" || value === "model" || value === "time") setBreakdown(value);
             }}
           >
             {(
               [
+                { value: "project", label: gt`Project` },
                 { value: "model", label: gt`Model` },
                 { value: "time", label: shownHourly ? gt`Hour` : gt`Day` },
               ] as const
@@ -946,7 +949,13 @@ function UsageOverview({
           </ToggleGroup>
         </div>
 
-        {breakdown === "model" ? (
+        {breakdown === "project" ? (
+          <UsageFolderTable
+            folders={merged.folders}
+            metric={metric}
+            figures={figureClass(loadingPartial)}
+          />
+        ) : breakdown === "model" ? (
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-border text-right text-xs text-muted-foreground">

@@ -798,6 +798,7 @@ function slimIssuesContent(
     environmentMachine: undefined,
     agents: null,
     subagents: 0,
+    tokenTotals: undefined,
     timeLabel: "",
   };
 }
@@ -884,6 +885,7 @@ export function threadCardLines(props: ThreadCardProps, theme: Theme, m: Message
         environmentMachine: context.machine,
         agents: provider,
         subagents: thread.runningSubagentCount ?? 0,
+        tokenTotals: thread.tokenTotals,
         timeLabel: props.timeLabel,
       }}
       status={

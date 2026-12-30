@@ -1276,6 +1276,9 @@ export function createServerEnvironmentAtoms<R, E>(
         Object.keys(aliases)
           .sort()
           .map((model) => [model, aliases[model]]),
+        Object.entries(settings?.usageFolderCorrections ?? {}).sort(([a], [b]) =>
+          a.localeCompare(b),
+        ),
         // The server scans only enabled instances whose usage access is allowed.
         Object.entries(instances)
           .map(([id, instance]) => [

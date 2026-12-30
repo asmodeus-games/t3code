@@ -123,6 +123,7 @@ function useSampleChipContent(): ThreadRowItemContent {
       nameLabel: null,
     },
     subagents: 2,
+    tokenTotals: { inputTokens: 1_900_000, cachedInputTokens: 1_700_000, outputTokens: 24_000 },
     timeLabel: formatCompactRelativeTime(
       new Date(SAMPLE_NOW - 3 * HOUR).toISOString(),
       m,

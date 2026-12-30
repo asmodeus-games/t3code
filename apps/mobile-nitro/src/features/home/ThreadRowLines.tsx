@@ -1,3 +1,5 @@
+import { formatTokenCount, threadTotalTokens } from "@t3tools/client-runtime/thread-token-totals";
+import type { OrchestrationV2ThreadTokenTotals } from "@t3tools/contracts/orchestrationV2";
 import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type { ThreadRowProviderInstance } from "@t3tools/client-runtime/state/thread-provider-instance";
@@ -199,6 +201,7 @@ export interface ThreadRowItemContent {
     readonly nameLabel: string | null;
   } | null;
   readonly subagents: number;
+  readonly tokenTotals: OrchestrationV2ThreadTokenTotals | undefined;
   readonly timeLabel: string;
 }
 
@@ -442,6 +445,12 @@ export function renderThreadRowToken(
         </View>
       );
     }
+    case "tokens":
+      return content.tokenTotals ? (
+        <Text fontSize={13} lineHeight={METADATA_LINE_HEIGHT} color={tertiary} style={dimStyle}>
+          {formatTokenCount(threadTotalTokens(content.tokenTotals), undefined)}
+        </Text>
+      ) : null;
     case "time":
       return (
         <Text

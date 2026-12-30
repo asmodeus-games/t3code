@@ -48,6 +48,8 @@ interface Props {
   pickActive?: boolean | undefined;
   pickDisabled?: boolean | undefined;
   pickDisabledReason?: string | undefined;
+  /** Replaces the annotate label where the button marks up a screenshot instead. */
+  pickLabel?: string | undefined;
   trailingActions?: ReactNode;
   leadingActions?: ReactNode;
 }
@@ -78,6 +80,7 @@ export function PreviewChromeRow({
   pickActive,
   pickDisabled,
   pickDisabledReason,
+  pickLabel,
   trailingActions,
   leadingActions,
 }: Props) {
@@ -236,7 +239,9 @@ export function PreviewChromeRow({
                 aria-description={
                   pickDisabled && pickDisabledReason ? pickDisabledReason : undefined
                 }
-                aria-label={pickActive ? gt`Cancel annotation` : gt`Annotate preview`}
+                aria-label={
+                  pickActive ? gt`Cancel annotation` : (pickLabel ?? gt`Annotate preview`)
+                }
                 aria-pressed={pickActive ? "true" : "false"}
                 type="button"
               />
@@ -246,7 +251,7 @@ export function PreviewChromeRow({
                 ? pickDisabledReason
                 : pickActive
                   ? gt`Cancel annotation (Esc)`
-                  : gt`Annotate elements, regions, and drawings`
+                  : (pickLabel ?? gt`Annotate elements, regions, and drawings`)
             }
           >
             <MousePointerClick className={cn(pickActive && "text-primary")} />

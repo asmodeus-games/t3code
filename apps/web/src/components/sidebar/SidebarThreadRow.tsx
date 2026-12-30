@@ -90,6 +90,9 @@ import {
   useEnvironmentScopeDenied,
 } from "../../state/session";
 import { formatCompactRelativeTime } from "@t3tools/client-runtime/relative-time";
+import { formatTokenCount, threadTotalTokens } from "@t3tools/client-runtime/thread-token-totals";
+import type { OrchestrationV2ThreadTokenTotals } from "@t3tools/contracts/orchestrationV2";
+import { useFormattingLocale } from "../../i18n/I18nProvider";
 import { parseTimestampDate } from "../../timestampFormat";
 import type { SidebarThreadSummary } from "../../types";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
@@ -204,6 +207,34 @@ function PendingSyncLabel() {
 
 // Subscribes to the minute tick itself, so only the label re-renders each
 // minute. The minute is passed as the clock so it is the formatter's input.
+function ThreadTokensLabel({ totals }: { readonly totals: OrchestrationV2ThreadTokenTotals }) {
+  const gt = useGT();
+  const locale = useFormattingLocale();
+  const total = formatTokenCount(threadTotalTokens(totals), locale);
+  const fresh = formatTokenCount(
+    Math.max(0, totals.inputTokens - totals.cachedInputTokens),
+    locale,
+  );
+  const cached = formatTokenCount(totals.cachedInputTokens, locale);
+  const output = formatTokenCount(totals.outputTokens, locale);
+  const label = gt`${{ total }} tokens: ${{ fresh }} new input, ${{ cached }} cached input, ${{ output }} output`;
+  return (
+    <SharedTooltipTrigger
+      render={
+        <span
+          role="img"
+          aria-label={label}
+          className="shrink-0 text-secondary-label text-xs tabular-nums"
+        />
+      }
+      side="top"
+      label={label}
+    >
+      {total}
+    </SharedTooltipTrigger>
+  );
+}
+
 export function RelativeTimeLabel(props: { timestamp: string | null }) {
   const nowMinute = useNowMinute();
   const m = useMessages();
@@ -1645,6 +1676,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         {runningSubagents}
       </SharedTooltipTrigger>
     ) : null;
+  const tokensBadge =
+    thread.tokenTotals === undefined ? null : <ThreadTokensLabel totals={thread.tokenTotals} />;
   // The status takes the time's place, wherever the layout puts the time.
   const statusNode = pendingSync ? (
     <PendingSyncLabel />
@@ -1703,6 +1736,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         return runningTerminalIds.length > 0 ? terminalStatusIcon : null;
       case "subagents":
         return subagentsBadge;
+      case "tokens":
+        return tokensBadge;
       case "pullRequest":
         return prBadge;
       case "issues":
@@ -2018,6 +2053,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             {hostPressureIcon}
             {multiline || !shows("terminals") ? null : terminalStatusIcon}
             {multiline || !shows("issues") ? null : issueBadge}
+            {multiline || !shows("tokens") ? null : tokensBadge}
             {isRegeneratingTitle ? (
               <span role="status" className="sr-only">
                 <T>Regenerating title</T>

@@ -76,6 +76,7 @@ import {
   type OrchestrationV2ThreadShellSnapshot,
   type OrchestrationV2ShellThreadStatus,
   type OrchestrationV2ThreadShell,
+  OrchestrationV2ThreadTokenTotals,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
@@ -1902,6 +1903,7 @@ type ShellThreadRow = {
   readonly latest_user_message_at: string | null;
   readonly latest_user_authored_message_at: string | null;
   readonly has_actionable_proposed_plan: number;
+  readonly token_totals_json: string | null;
 };
 
 type ShellForkRow = {
@@ -1976,6 +1978,9 @@ const shellIndexLineage = (row: {
   ...(row.workflow_step === null ? {} : { workflowStep: row.workflow_step === 1 }),
 });
 
+const decodeThreadTokenTotals = Schema.decodeEffect(
+  Schema.fromJsonString(OrchestrationV2ThreadTokenTotals),
+);
 const encodeIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 const encodeRowIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.Number)));
 // Bucket sizes must match the `>> 10` / `>> 26` trigger shifts in 161_TimelineHistoryReadIndexes.ts.
@@ -2658,6 +2663,7 @@ export function threadShellFromProjection(
     activeProviderThreadId: projection.thread.activeProviderThreadId,
     runs,
   });
+  const tokenTotals = threadTokenTotals(projection.providerTurns);
   return {
     createdBy: projection.thread.createdBy,
     creationSource: projection.thread.creationSource,
@@ -2749,6 +2755,7 @@ export function threadShellFromProjection(
     ...(runningSubagentCount > 0 || pendingBackgroundTasks.some((task) => task.kind === "subagent")
       ? { runningSubagentCount }
       : {}),
+    ...(tokenTotals === undefined ? {} : { tokenTotals }),
     providerInstanceHistory: providerInstanceHistoryForShell({
       threadId: projection.thread.id,
       providerThreads: projection.providerThreads,
@@ -2903,6 +2910,28 @@ function isInterruptibleRunForShell(run: OrchestrationV2ThreadProjection["runs"]
   return run.status === "preparing" || run.status === "starting" || run.status === "running";
 }
 
+/** Turns without a reported input count are left out, as the usage they had is unknown. */
+export function threadTokenTotals(
+  providerTurns: ReadonlyArray<
+    Pick<OrchestrationV2ThreadProjection["providerTurns"][number], "turnTokenUsage">
+  >,
+): OrchestrationV2ThreadShell["tokenTotals"] {
+  let totals: OrchestrationV2ThreadShell["tokenTotals"];
+  for (const { turnTokenUsage: usage } of providerTurns) {
+    if (usage?.inputTokens === undefined) continue;
+    totals = {
+      inputTokens:
+        (totals?.inputTokens ?? 0) + usage.inputTokens + (usage.otherUsage?.inputTokens ?? 0),
+      cachedInputTokens: (totals?.cachedInputTokens ?? 0) + (usage.cachedInputTokens ?? 0),
+      outputTokens:
+        (totals?.outputTokens ?? 0) +
+        (usage.outputTokens ?? 0) +
+        (usage.otherUsage?.outputTokens ?? 0),
+    };
+  }
+  return totals;
+}
+
 type ShellActivityRunStatus = "preparing" | "running" | "starting" | "waiting";
 
 function isActivityRunForShell(
@@ -2938,6 +2967,7 @@ type ShellThreadState = {
   readonly hasActionableProposedPlan: boolean;
   readonly pendingBackgroundTasks: OrchestrationV2ThreadShell["pendingBackgroundTasks"];
   readonly runningSubagentCount: number;
+  readonly tokenTotals: OrchestrationV2ThreadShell["tokenTotals"];
   readonly providerInstanceHistory: OrchestrationV2ThreadShell["providerInstanceHistory"];
   readonly goal: OrchestrationV2ThreadShell["goal"];
   readonly itemCount: number;
@@ -3038,6 +3068,7 @@ function shellFromState(input: {
     (input.state.pendingBackgroundTasks?.some((task) => task.kind === "subagent") ?? false)
       ? { runningSubagentCount: input.state.runningSubagentCount }
       : {}),
+    ...(input.state.tokenTotals === undefined ? {} : { tokenTotals: input.state.tokenTotals }),
     providerInstanceHistory: input.state.providerInstanceHistory,
     goal: input.state.goal,
     itemCount: input.state.itemCount,
@@ -13259,6 +13290,27 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         AND link.type = 'link_request' AND link.status = 'waiting'
     ) THEN ${latestUserAuthoredMessageAt} END`;
 
+    // Must add up the same turns as `threadTokenTotals`.
+    const shellTokenTotals = sql`(
+      SELECT json_object(
+        'inputTokens', SUM(
+          json_extract(turn.payload_json, '$.turnTokenUsage.inputTokens')
+          + COALESCE(json_extract(turn.payload_json, '$.turnTokenUsage.otherUsage.inputTokens'), 0)
+        ),
+        'cachedInputTokens', SUM(
+          COALESCE(json_extract(turn.payload_json, '$.turnTokenUsage.cachedInputTokens'), 0)
+        ),
+        'outputTokens', SUM(
+          COALESCE(json_extract(turn.payload_json, '$.turnTokenUsage.outputTokens'), 0)
+          + COALESCE(json_extract(turn.payload_json, '$.turnTokenUsage.otherUsage.outputTokens'), 0)
+        )
+      )
+      FROM orchestration_v2_projection_provider_turns turn
+      WHERE turn.thread_id = t.thread_id
+        AND json_extract(turn.payload_json, '$.turnTokenUsage.inputTokens') IS NOT NULL
+      HAVING COUNT(*) > 0
+    )`;
+
     const selectShellThreadRows = (
       threadId?: ThreadId,
       {
@@ -13409,7 +13461,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 WHERE plan.thread_id = t.thread_id
                   AND plan.kind = 'proposed_plan'
                   AND plan.status = 'active'
-              ) AS has_actionable_proposed_plan
+              ) AS has_actionable_proposed_plan,
+              ${awarenessOnly ? sql`NULL` : shellTokenTotals} AS token_totals_json
             FROM orchestration_v2_projection_threads t
             LEFT JOIN orchestration_v2_projection_runs active ON active.run_id = (
               SELECT r.run_id
@@ -14220,6 +14273,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           hasActionableProposedPlan: row.has_actionable_proposed_plan === 1,
           pendingBackgroundTasks,
           runningSubagentCount,
+          tokenTotals:
+            row.token_totals_json === null
+              ? undefined
+              : yield* decodeThreadTokenTotals(row.token_totals_json),
           providerInstanceHistory: providerInstanceHistoryForShell({
             threadId: thread.id,
             providerThreads: providerThreadsByThreadId.get(thread.id) ?? [],

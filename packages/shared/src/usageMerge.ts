@@ -38,8 +38,24 @@ export interface ModelTotals {
   readonly tokenShare: number;
 }
 
+/** What agents used while working in one folder of one environment. */
+export interface FolderTotals {
+  readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string;
+  /** Null for usage whose provider does not record where it ran. */
+  readonly folder: string | null;
+  readonly costUsd: number;
+  readonly totalTokens: number;
+  readonly records: number;
+  readonly unpricedRecords: number;
+  readonly costShare: number;
+  readonly tokenShare: number;
+}
+
 /** When every record lacks rates, costUsd is unknown and must not be displayed as a dollar figure. */
-export function isModelCostUnknown(model: ModelTotals): boolean {
+export function isModelCostUnknown(
+  model: Pick<ModelTotals, "records" | "unpricedRecords">,
+): boolean {
   return model.records > 0 && model.unpricedRecords >= model.records;
 }
 
@@ -141,6 +157,7 @@ export interface MergedUsage {
   readonly sessions: number;
   readonly providers: readonly ProviderTotals[];
   readonly models: readonly ModelTotals[];
+  readonly folders: readonly FolderTotals[];
   readonly daily: readonly DailyTotals[];
   readonly hourly: readonly HourlyTotals[];
   readonly costQuality: CostQuality;
@@ -261,15 +278,16 @@ function claimSources(
       }
       const supplemental =
         supplementalBucketsByEnvironment.get(environment.environmentId) ?? new Set<UsageBucket>();
-      let added = false;
+      // One cell can span several folders, so it is only claimed after the whole source.
+      const added = new Set<string>();
       for (const bucket of bucketsForSource(environment.summary, source)) {
         const cell = bucketKey(bucket);
         if (seen.has(cell)) continue;
-        seen.add(cell);
         supplemental.add(bucket);
-        added = true;
+        added.add(cell);
       }
-      if (!added) continue;
+      if (added.size === 0) continue;
+      for (const cell of added) seen.add(cell);
       supplementalBucketsByEnvironment.set(environment.environmentId, supplemental);
       sessionsByFingerprint.set(
         key,
@@ -430,6 +448,7 @@ const EMPTY_MERGED: MergedUsage = {
   sessions: 0,
   providers: [],
   models: [],
+  folders: [],
   daily: [],
   hourly: [],
   costQuality: {
@@ -512,6 +531,10 @@ export function mergeUsage(
       unpricedRecords: number;
       unpricedTokens: number;
     }
+  >();
+  const folderAccumulator = new Map<
+    string,
+    { -readonly [K in keyof Omit<FolderTotals, "costShare" | "tokenShare">]: FolderTotals[K] }
   >();
   const dailyAccumulator = new Map<
     string,
@@ -624,6 +647,22 @@ export function mergeUsage(
       }
       modelAccumulator.set(modelKey, model);
 
+      const folderKey = JSON.stringify([environment.environmentId, bucket.folder ?? null]);
+      const folder = folderAccumulator.get(folderKey) ?? {
+        environmentId: environment.environmentId,
+        environmentLabel: environment.label,
+        folder: bucket.folder ?? null,
+        costUsd: 0,
+        totalTokens: 0,
+        records: 0,
+        unpricedRecords: 0,
+      };
+      folder.costUsd += bucket.costUsd;
+      folder.totalTokens += tokens;
+      folder.records += bucket.records;
+      folder.unpricedRecords += bucket.unpricedRecords;
+      folderAccumulator.set(folderKey, folder);
+
       const day = dailyAccumulator.get(bucket.day) ?? {
         costUsd: 0,
         totalTokens: 0,
@@ -688,6 +727,14 @@ export function mergeUsage(
     }))
     .sort((a, b) => b.costUsd - a.costUsd || b.totalTokens - a.totalTokens);
 
+  const folders: FolderTotals[] = [...folderAccumulator.values()]
+    .map((totals) => ({
+      ...totals,
+      costShare: costUsd === 0 ? 0 : totals.costUsd / costUsd,
+      tokenShare: totalTokens === 0 ? 0 : totals.totalTokens / totalTokens,
+    }))
+    .sort((a, b) => b.costUsd - a.costUsd || b.totalTokens - a.totalTokens);
+
   const daily: DailyTotals[] = [...dailyAccumulator.entries()]
     .map(([day, totals]) => ({
       day,
@@ -713,6 +760,7 @@ export function mergeUsage(
     sessions,
     providers,
     models,
+    folders,
     daily,
     hourly,
     costQuality: {

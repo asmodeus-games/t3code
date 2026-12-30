@@ -77,6 +77,10 @@ import { startPanelOpen, useRightPanelStore } from "~/rightPanelStore";
 import { effectiveShortcutsForCommand, shortcutLabelForCommand } from "~/keybindings";
 import { randomUUID } from "~/lib/utils";
 import { primaryServerKeybindingsAtom } from "~/state/server";
+import {
+  type ScreenshotMarkupCapture,
+  ScreenshotMarkupDialog,
+} from "../chat/ScreenshotMarkupDialog";
 import { PreviewAnnotationSpeech } from "./PreviewAnnotationSpeech";
 import { previewBridge } from "./previewBridge";
 import { subscribePreviewAction } from "./previewActionBus";
@@ -262,6 +266,7 @@ export function PreviewView({
   const isServerTab = snapshot?.runtime === "server" && !nativeServerTab;
   const serverOwnsRendering = snapshot?.runtime === "server";
   const serverSurfaceRef = useRef<ServerBrowserHandle | null>(null);
+  const [markupCapture, setMarkupCapture] = useState<ScreenshotMarkupCapture | null>(null);
   const serverSurfaceBoxRef = useRef<HTMLDivElement | null>(null);
   const [serverAspectRatio, setServerAspectRatio] = useState<number | null>(null);
   const [serverToolbarWidth, setServerToolbarWidth] = useState(0);
@@ -839,6 +844,38 @@ export function PreviewView({
     );
   };
 
+  // A streamed page has no guest to pick elements in, so its screenshot is marked up instead.
+  const handleMarkupServerTab = () => {
+    const canvas = serverSurfaceRef.current?.canvas();
+    const capturedUrl = url;
+    const capturedTitle = navStatus._tag === "Success" ? navStatus.title || null : null;
+    const fail = () =>
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Unable to capture screenshot`,
+          description: gt`Wait until the page is shown, then try again.`,
+        }),
+      );
+    if (!canvas) {
+      fail();
+      return;
+    }
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        fail();
+        return;
+      }
+      const file = new File([blob], `browser-${Date.now()}.png`, { type: "image/png" });
+      setMarkupCapture({
+        file,
+        src: URL.createObjectURL(file),
+        pageUrl: capturedUrl,
+        pageTitle: capturedTitle,
+      });
+    }, "image/png");
+  };
+
   const handlePickElement = () => {
     if (!previewBridge || !runtimeTabId) return;
     if (pickActiveRef.current) {
@@ -1060,6 +1097,13 @@ export function PreviewView({
           keybindings={keybindings}
         />
       ) : null}
+      {markupCapture ? (
+        <ScreenshotMarkupDialog
+          threadRef={threadRef}
+          capture={markupCapture}
+          onClose={() => setMarkupCapture(null)}
+        />
+      ) : null}
       <PreviewChromeRow
         url={url}
         loading={loading || serverStreamPending}
@@ -1083,7 +1127,14 @@ export function PreviewView({
         pictureInPictureDisabled={
           showEmptyState || isUnreachable || (!isServerTab && !desktopOverlay?.hasWebContents)
         }
-        onPickElement={previewBridge && tabId && !isServerTab ? handlePickElement : undefined}
+        onPickElement={
+          tabId && isServerTab && !showEmptyState
+            ? handleMarkupServerTab
+            : previewBridge && tabId && !isServerTab
+              ? handlePickElement
+              : undefined
+        }
+        pickLabel={isServerTab ? gt`Mark up screenshot and add it to the chat` : undefined}
         pickActive={pickActive}
         pickDisabled={!tabId || isUnreachable}
         pickDisabledReason={

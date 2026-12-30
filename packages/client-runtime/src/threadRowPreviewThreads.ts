@@ -312,6 +312,11 @@ function previewThread(
     latestVisibleMessage: null,
     latestUserMessageAt: at(spec.minutesAgo),
     hasActionableProposedPlan: false,
+    tokenTotals: {
+      inputTokens: 1_900_000 * (index + 1),
+      cachedInputTokens: 1_700_000 * (index + 1),
+      outputTokens: 24_000 * (index + 1),
+    },
     itemCount: 1,
     visibleItemCount: 1,
     createdAt: at(spec.minutesAgo + 30),
