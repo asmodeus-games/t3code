@@ -1,8 +1,15 @@
 import { RegistryProvider } from "@effect/atom-react";
 import { formatComposerModelMention } from "@t3tools/client-runtime/composer-model-mentions";
-import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
 import { useRef, useState } from "react";
-import { expect, it } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../../test/render";
@@ -188,4 +195,53 @@ it("shows a listed model mention in a stashed prompt as its slug and leaves othe
   await expect
     .element(stash().getByRole("button", { name: /Compare/ }))
     .toHaveTextContent("Compare gpt-6.1 with (anthropic/opus). on data model:a/b");
+});
+
+it("links a stashed prompt to the thread it came from", async () => {
+  const environmentId = EnvironmentId.make("stash-origin");
+  const ref = (id: string) => ({ environmentId, threadId: ThreadId.make(id) });
+  const onClose = vi.fn();
+  const onRestore = vi.fn();
+  const entry = (id: string, title?: string) => ({
+    id,
+    createdAt: "2026-10-01T00:00:00.000Z",
+    prompt: `prompt from ${id}`,
+    origin: { ...ref(id), ...(title ? { title } : {}) },
+    attachments: [],
+    droppedImageNames: [],
+  });
+  const rootRoute = createRootRoute({
+    component: () => (
+      <ComposerStashMenu
+        currentThread={ref("here")}
+        composerFormRef={{ current: null }}
+        entries={[entry("open", "Fix the cart"), entry("here", "Here"), entry("never-sent")]}
+        stashShortcutLabel={null}
+        onRestore={onRestore}
+        onDelete={() => {}}
+        onClose={onClose}
+      />
+    ),
+  });
+  const router = createRouter({
+    routeTree: rootRoute.addChildren([
+      createRoute({ getParentRoute: () => rootRoute, path: "/$environmentId/$threadId" }),
+    ]),
+    history: createMemoryHistory({ initialEntries: ["/stash-origin/here"] }),
+  });
+  await using _screen = await render(
+    <RegistryProvider>
+      <RouterProvider router={router} />
+    </RegistryProvider>,
+    { router: false },
+  );
+
+  await expect.element(stash().getByText("This thread")).toBeVisible();
+  expect(stash().getByRole("link").elements()).toHaveLength(1);
+  await stash()
+    .getByRole("link", { name: /Fix the cart/ })
+    .click();
+  await vi.waitFor(() => expect(router.state.location.pathname).toBe("/stash-origin/open"));
+  expect(onClose).toHaveBeenCalled();
+  expect(onRestore).not.toHaveBeenCalled();
 });

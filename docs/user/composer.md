@@ -105,6 +105,7 @@ Rewinding removes later messages from the active thread and provider history (re
 On web and desktop, press `Cmd+S` (macOS) or `Ctrl+S` (Windows/Linux) to stash the current draft and its attachments (wait for uploads to finish first). Press the same shortcut in an empty composer to restore the stash (or open the stash menu if you have multiple).
 
 - Holds up to 100 prompts in browser storage; stashes are never auto-deleted.
+- Each entry shows the thread it was stashed in. Click the tag to open that thread.
 - Stashes with uploaded files must be restored in their original environment. Uploads expire after 24 hours; use **Attach again** or remove expired files before sending.
 
 ## Read replies aloud

@@ -4783,6 +4783,8 @@
   "2554f7aab4b81424": [["count", "plural", { "one": ["(", ["count"], " Anhang)"], "other": ["(", ["count"], " Anhänge)"] }]],
   "ca1df429780f88fb": [["count", "plural", { "one": ["(", ["count"], " Datei)"], "other": ["(", ["count"], " Dateien)"] }]],
   "960a04f090f4290b": [["count", "plural", { "one": ["(", ["count"], " Bild)"], "other": ["(", ["count"], " Bilder)"] }]],
+  "120eb06b162f0b8e": "Dieser Thread",
+  "cbeff695dfa0aaeb": ["Thread öffnen, aus dem das stammt: ", ["title"]],
   "0a4cf0287cf73528": "Ablage schließen",
   "3c51ba8c9b444cd9": "Abgelegte Prompts",
   "8fcbb4ede44956b3": ["Abgelegten Prompt wiederherstellen: ", ["snippet"]],

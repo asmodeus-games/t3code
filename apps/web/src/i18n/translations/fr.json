@@ -4644,6 +4644,8 @@
   "2554f7aab4b81424": [["count", "plural", { "one": ["(", ["count"], " pièce jointe)"], "other": ["(", ["count"], " pièces jointes)"] }]],
   "ca1df429780f88fb": [["count", "plural", { "one": ["(", ["count"], " fichier)"], "other": ["(", ["count"], " fichiers)"] }]],
   "960a04f090f4290b": [["count", "plural", { "one": ["(", ["count"], " image)"], "other": ["(", ["count"], " images)"] }]],
+  "120eb06b162f0b8e": "This thread",
+  "cbeff695dfa0aaeb": ["Open the thread this was stashed in: ", ["title"]],
   "0a4cf0287cf73528": "Fermer la réserve",
   "3c51ba8c9b444cd9": "Prompts mis de côté",
   "8fcbb4ede44956b3": ["Restaurer le prompt mis de côté : ", ["snippet"]],

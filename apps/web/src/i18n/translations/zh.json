@@ -3722,6 +3722,8 @@
   "2554f7aab4b81424": [["count", "plural", { "other": ["（", ["count"], " 个附件）"] }]],
   "ca1df429780f88fb": [["count", "plural", { "other": ["（", ["count"], " 个文件）"] }]],
   "960a04f090f4290b": [["count", "plural", { "other": ["（", ["count"], " 张图片）"] }]],
+  "120eb06b162f0b8e": "This thread",
+  "cbeff695dfa0aaeb": ["Open the thread this was stashed in: ", ["title"]],
   "0a4cf0287cf73528": "关闭暂存",
   "3c51ba8c9b444cd9": "暂存的提示词",
   "8fcbb4ede44956b3": ["恢复暂存的提示词：", ["snippet"]],

@@ -130,6 +130,10 @@ it("restores a stashed code fragment with its first-line indentation", async () 
   await vi.waitFor(() => {
     expect(usePromptStashStore.getState().entries.map((entry) => entry.prompt)).toEqual([original]);
   });
+  expect(usePromptStashStore.getState().entries[0]?.origin).toEqual({
+    environmentId: "stash-env",
+    threadId: "stash-queued-thread",
+  });
   expect(promptRef.current).toBe("");
 
   await act(pressStashShortcut);

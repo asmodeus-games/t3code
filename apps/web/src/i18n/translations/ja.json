@@ -4687,6 +4687,8 @@
   "2554f7aab4b81424": [["count", "plural", { "other": ["(", ["count"], " 個の添付ファイル)"] }]],
   "ca1df429780f88fb": [["count", "plural", { "other": ["(", ["count"], " 個のファイル)"] }]],
   "960a04f090f4290b": [["count", "plural", { "other": ["(", ["count"], " 枚の画像)"] }]],
+  "120eb06b162f0b8e": "This thread",
+  "cbeff695dfa0aaeb": ["Open the thread this was stashed in: ", ["title"]],
   "0a4cf0287cf73528": "退避一覧を閉じる",
   "3c51ba8c9b444cd9": "退避したプロンプト",
   "8fcbb4ede44956b3": ["退避したプロンプトを復元: ", ["snippet"]],

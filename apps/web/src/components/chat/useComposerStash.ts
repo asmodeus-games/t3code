@@ -52,6 +52,7 @@ import {
   terminalContextRecord,
 } from "~/lib/composerContextRecords";
 import { randomUUID } from "~/lib/utils";
+import { readThreadShell } from "../../state/entities";
 import {
   readAttachmentUpload,
   releaseAttachmentUpload,
@@ -755,6 +756,7 @@ export function useComposerStash(input: {
     const stashTarget = composerDraftTarget;
     const movedQueuedMessage = editingQueuedMessage ?? null;
     const entryId = randomUUID();
+    const originTitle = readThreadShell(routeThreadRef)?.title;
     const stashAndEncode = async () => {
       // Ordering matters in both directions: writing before clearing means a
       // crash or closed tab mid-encode still leaves the prompt recoverable,
@@ -767,6 +769,11 @@ export function useComposerStash(input: {
         ...(pastedSecretReferenceFiles(prompt).length
           ? { secretEnvironmentId: environmentId }
           : {}),
+        origin: {
+          environmentId: routeThreadRef.environmentId,
+          threadId: routeThreadRef.threadId,
+          ...(originTitle ? { title: originTitle } : {}),
+        },
         attachments: [],
         ...(stashedFiles.length > 0 ? { files: stashedFiles } : {}),
         droppedImageNames: [],
