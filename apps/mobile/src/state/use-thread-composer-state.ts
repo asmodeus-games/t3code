@@ -1196,9 +1196,9 @@ export function useThreadComposerState(input: {
     onAttachPreviewFile: async (loadFile: Parameters<typeof onAttachPreviewFile>[0]) => {
       if (selectedThreadKey !== null && isQueuedRunEditSaving(selectedThreadKey)) {
         Dialog.alert(resolve(msg("Could not attach photo or video")), resolve(msg("Try again.")));
-        return;
+        return false;
       }
-      await onAttachPreviewFile(loadFile);
+      return onAttachPreviewFile(loadFile);
     },
     onNativePasteText,
     onRemoveDraftImage,

@@ -207,6 +207,19 @@ export function useMediaActions(
       }
     });
 
+  /** The image on this device, for drawing on it. Its caller disposes it. */
+  const loadFile = async (signal: AbortSignal) =>
+    source && canReadHostMedia(hostEnvironmentId) ? localMediaFile(source, signal, true) : null;
+
+  /** Adds a changed copy to the message, and resolves to whether it is in there. */
+  const attachCopy = async (loadCopy: Parameters<AttachPreviewFile>[0]) => {
+    let added = false;
+    await run("attach-file", async () => {
+      added = (await options?.onAttachFile?.(loadCopy)) ?? false;
+    });
+    return added;
+  };
+
   const reference = source?.reference;
   const onAttachFile = options?.onAttachFile;
   const relativePath = reference?.kind === "file" ? reference.relativePath : undefined;
@@ -221,12 +234,12 @@ export function useMediaActions(
                   title: gt`Add to chat`,
                   disabled: busy !== null || !canReadMedia,
                   run: () =>
-                    run("attach-file", (source) =>
-                      onAttachFile(async (signal) => {
+                    run("attach-file", async (source) => {
+                      await onAttachFile(async (signal) => {
                         const file = await localMediaFile(source, signal, true);
                         return file && { ...file, name: source.name, mimeType: source.mimeType };
-                      }),
-                    ),
+                      });
+                    }),
                 },
               ]
             : []),
@@ -314,5 +327,8 @@ export function useMediaActions(
     saved,
     share,
     saveToLibrary,
+    canReadMedia,
+    loadFile,
+    attachCopy,
   };
 }

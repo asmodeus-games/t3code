@@ -107,6 +107,9 @@ import IconMessage from "@tabler/icons-react-native/IconMessage";
 import IconMail from "@tabler/icons-react-native/IconMail";
 import IconMessageDots from "@tabler/icons-react-native/IconMessageDots";
 import IconMessagePlus from "@tabler/icons-react-native/IconMessagePlus";
+import IconEraser from "@tabler/icons-react-native/IconEraser";
+import IconLine from "@tabler/icons-react-native/IconLine";
+import IconSquare from "@tabler/icons-react-native/IconSquare";
 import IconMinus from "@tabler/icons-react-native/IconMinus";
 import IconMoon from "@tabler/icons-react-native/IconMoon";
 import IconNetwork from "@tabler/icons-react-native/IconNetwork";
@@ -288,6 +291,9 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   "pause.fill": IconPlayerPauseFilled,
   plus: IconPlus,
   minus: IconMinus,
+  eraser: IconEraser,
+  "line.diagonal": IconLine,
+  square: IconSquare,
   "slash.circle": IconBan,
   "qrcode.viewfinder": IconQrcode,
   "point.3.connected.trianglepath.dotted": IconNetwork,

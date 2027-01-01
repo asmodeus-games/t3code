@@ -140,6 +140,8 @@ import {
 import { pruneNewTaskFlowStates } from "./features/threads/new-task-flow-state";
 import { pruneNewTaskBranchCheckouts } from "./features/threads/NewTaskDraftRouteScreen";
 import { installAppUpdateChecks } from "./features/updates/app-updates";
+import { FloatingSelfUpdate } from "./features/updates/FloatingSelfUpdate";
+import { installSelfUpdateChecks } from "./features/updates/selfUpdate";
 import { installStoreUpdateChecks } from "./features/app-store/storeUpdate";
 import { markLaunchSettled } from "./lib/launchSettled";
 import { perfProbe } from "./features/development/perf-probe-hooks";
@@ -297,6 +299,7 @@ const appServiceDisposers = [
   installAppShortcuts(linkToAppPath),
   installAppUpdateChecks(),
   installStoreUpdateChecks(),
+  installSelfUpdateChecks(),
   installShowcaseCapture(rootPathnameFromState),
 ];
 disposeOnFoundationReplace(typeof module === "undefined" ? undefined : module.hot, () => {
@@ -455,6 +458,7 @@ function AppContent() {
                 <ProjectChipIconRasterizer />
               </NativeLayoutMetricsProvider>
             </GlobalVoiceInputControl>
+            <FloatingSelfUpdate />
             <OverlayPortalHost />
             {hasCloudPublicConfig() ? <WelcomeAfterSignOut /> : null}
           </SafeAreaProvider>

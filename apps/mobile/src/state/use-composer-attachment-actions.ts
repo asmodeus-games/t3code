@@ -193,17 +193,17 @@ export function useComposerAttachmentActions(props: {
   };
   const onAttachPreviewFile: AttachPreviewFile = async (loadFile) => {
     const key = props.draftKey;
-    if (!key || props.locked) return;
+    if (!key || props.locked) return false;
     const maxBytes = capabilities?.fileAttachments?.maxUploadBytes;
     const insertion = captureComposerDraftInsertion(key);
-    await withDraftOperation(key, async (operation) => {
+    return withDraftOperation(key, async (operation) => {
       const { signal } = operation;
       operation.startAttachmentImport();
       const file = await loadFile(signal);
-      if (!file) return;
+      if (!file) return false;
       if (signal.aborted) {
         file.dispose();
-        return;
+        return false;
       }
       if (
         !file.mimeType.startsWith("image/") &&
@@ -225,7 +225,7 @@ export function useComposerAttachmentActions(props: {
         const rejected = await append(key, operation, [attachment], insertion);
         if (rejected) await removePersistedComposerAttachmentFile(attachment.fileUri);
         if (!signal.aborted) report(m(msg("Could not attach file")), null, rejected);
-        return;
+        return rejected === 0;
       }
       const result = await convertPastedImagesToAttachments({
         uris: [file.uri],
@@ -235,6 +235,7 @@ export function useComposerAttachmentActions(props: {
       const rejected = await append(key, operation, result.attachments, insertion);
       if (!signal.aborted)
         report(m(msg("Could not attach photo or video")), result.error, rejected);
+      return rejected === 0 && result.attachments.length > 0;
     });
   };
   const onNativePasteText = async (paste: ComposerTextPaste) => {

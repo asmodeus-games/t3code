@@ -127,6 +127,8 @@ export interface AggregateOptions {
   readonly resolution?: UsageResolution;
   /** Maps a record's working directory to the folder its usage counts for. */
   readonly folderOf?: (cwd: string) => string;
+  /** Moves a folder's usage to another one that fits its session better. */
+  readonly sessionFolder?: (folder: string, sessionId: string) => string;
   readonly sinceTimeMs?: number;
   readonly untilTimeMs?: number;
   /** Sessions T3 Code ran, by the provider's own id. Claude's subagents carry their parent's. */
@@ -546,7 +548,7 @@ export class UsageAggregator {
       }
     }
 
-    const bucket = this.#placeInWindow(record, sourcePath ?? "");
+    const bucket = this.#placeInWindow(record, sourcePath ?? "", sessionId);
     if (record.dedupeKey !== null) {
       this.#seen.set(record.dedupeKey, { record, bucket, ranByT3: this.#ranByT3(sessionId) });
     }
@@ -576,7 +578,8 @@ export class UsageAggregator {
       -1,
       entry.provider,
       entry.model,
-      entry.folder,
+      // A file holds one session, or forks of one.
+      this.#sessionFolder(entry.folder, entry.sessionIds[0] ?? ""),
       sourcePath ?? "",
     );
     const totals = bucket.totals;
@@ -616,7 +619,11 @@ export class UsageAggregator {
     return true;
   }
 
-  #placeInWindow(record: UsageRecord, source: string): MutableBucket | null {
+  #sessionFolder(folder: string, sessionId: string): string {
+    return this.#options.sessionFolder?.(folder, sessionId) ?? folder;
+  }
+
+  #placeInWindow(record: UsageRecord, source: string, sessionId: string): MutableBucket | null {
     if (
       this.#hourlyWindow !== null &&
       (record.timestampMs < this.#hourlyWindow.sinceTimeMs ||
@@ -643,7 +650,7 @@ export class UsageAggregator {
       hourIndex,
       record.provider,
       record.model,
-      folderOfRecord(record, this.#options),
+      this.#sessionFolder(folderOfRecord(record, this.#options), sessionId),
       source,
     );
   }

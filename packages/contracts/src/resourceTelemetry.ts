@@ -8,6 +8,7 @@ import {
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { HostPowerSnapshot } from "./background.ts";
+import { LinkedMachineConfig } from "./linkedMachine.ts";
 import { DesktopUpdateChannelSchema, DesktopUpdateStateSchema } from "./ipc.ts";
 
 export const RESOURCE_MONITOR_PROTOCOL_VERSION = 3 as const;
@@ -134,6 +135,15 @@ export const HostDiskSnapshot = Schema.Struct({
 });
 export type HostDiskSnapshot = typeof HostDiskSnapshot.Type;
 
+export const HostGpuSnapshot = Schema.Struct({
+  name: Schema.optionalKey(TrimmedNonEmptyString),
+  utilization: Schema.NullOr(Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 1 }))),
+  memoryUsedBytes: Schema.NullOr(NonNegativeInt),
+  memoryTotalBytes: Schema.NullOr(NonNegativeInt),
+  temperatureCelsius: Schema.NullOr(Schema.Number),
+});
+export type HostGpuSnapshot = typeof HostGpuSnapshot.Type;
+
 export const HostResourcesSnapshot = Schema.Struct({
   sampledAt: NonNegativeInt,
   cpuUtilization: Schema.NullOr(Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 1 }))),
@@ -145,8 +155,25 @@ export const HostResourcesSnapshot = Schema.Struct({
   diskTotalBytes: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
   /** Mounted local storage volumes on the host; absent from older servers or when unreadable. */
   disks: Schema.optionalKey(Schema.Array(HostDiskSnapshot)),
+  /** Absent when no graphics card reports its load. */
+  gpus: Schema.optionalKey(Schema.Array(HostGpuSnapshot)),
 });
 export type HostResourcesSnapshot = typeof HostResourcesSnapshot.Type;
+
+export const LinkedMachineUsage = Schema.Struct({
+  ...LinkedMachineConfig.fields,
+  status: Schema.Literals(["connecting", "online", "offline"]),
+  /** What SSH said when the machine could not be read. */
+  detail: Schema.optionalKey(Schema.String),
+  resources: Schema.NullOr(HostResourcesSnapshot),
+});
+export type LinkedMachineUsage = typeof LinkedMachineUsage.Type;
+
+export const MachineUsageSnapshot = Schema.Struct({
+  host: HostResourcesSnapshot,
+  linked: Schema.Array(LinkedMachineUsage),
+});
+export type MachineUsageSnapshot = typeof MachineUsageSnapshot.Type;
 
 export const ResourceTelemetryIoSemantics = Schema.Literals([
   "storage",

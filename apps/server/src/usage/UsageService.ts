@@ -50,10 +50,11 @@ import { BUILT_IN_USAGE_DRIVERS, type BuiltInUsageReadersEnv } from "../provider
 import type { ProviderDriver } from "@t3tools/provider-core/server/driver";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
-import type {
-  ProviderUsageInstance,
-  TranscriptUsageFormat,
-  UsageRecord,
+import {
+  totalTokens,
+  type ProviderUsageInstance,
+  type TranscriptUsageFormat,
+  type UsageRecord,
 } from "@t3tools/provider-core/server/usage";
 import { grokUsageFormat } from "./grokTranscriptUsage.ts";
 import {
@@ -246,8 +247,23 @@ interface FileMeta {
   readonly hasUnresolvedTier: boolean;
   readonly models: readonly { readonly model: string; readonly rateModel?: string }[];
   readonly sessionIds: readonly string[];
+  readonly sessionCwdTokens: SessionCwdTokens;
   isolatedAtCollisionVersion: number;
   isolated: boolean;
+}
+
+/** Tokens per session and working directory. */
+type SessionCwdTokens = ReadonlyMap<string, ReadonlyMap<string, number>>;
+
+function addCwdTokens(
+  sessions: Map<string, Map<string, number>>,
+  sessionId: string,
+  cwd: string,
+  tokens: number,
+): void {
+  let byCwd = sessions.get(sessionId);
+  if (byCwd === undefined) sessions.set(sessionId, (byCwd = new Map()));
+  byCwd.set(cwd, (byCwd.get(cwd) ?? 0) + tokens);
 }
 
 const fileMetaCache = new WeakMap<CachedFile, FileMeta>();
@@ -262,6 +278,7 @@ function getFileMeta(entry: CachedFile): FileMeta {
   let hasInternalDuplicateKey = false;
   const dedupeKeys = new Set<string>();
   const sessionIds = new Set<string>();
+  const sessionCwdTokens = new Map<string, Map<string, number>>();
   const modelSeen = new Set<string>();
   const models: Array<{ readonly model: string; readonly rateModel?: string }> = [];
   const visit = (records: readonly UsageRecord[]) => {
@@ -276,7 +293,12 @@ function getFileMeta(entry: CachedFile): FileMeta {
       }
       if (record.unresolvedServiceTierTurnId !== undefined) hasUnresolvedTier = true;
       const sessionId = entry.sessionId ?? record.sessionId;
-      if (sessionId.length > 0) sessionIds.add(sessionId);
+      if (sessionId.length > 0) {
+        sessionIds.add(sessionId);
+        if (record.cwd !== undefined) {
+          addCwdTokens(sessionCwdTokens, sessionId, record.cwd, totalTokens(record.totals));
+        }
+      }
       const modelKey =
         record.rateModel === undefined ? record.model : `${record.model}\0${record.rateModel}`;
       if (!modelSeen.has(modelKey)) {
@@ -302,6 +324,7 @@ function getFileMeta(entry: CachedFile): FileMeta {
     hasUnresolvedTier,
     models,
     sessionIds: [...sessionIds],
+    sessionCwdTokens,
     isolatedAtCollisionVersion: -1,
     isolated: false,
   };
@@ -2403,11 +2426,36 @@ export const make = Effect.gen(function* () {
 
     const t3Sessions = yield* readT3Sessions;
     const projectFolders = yield* readProjectFolders;
-    const folderOf = makeUsageFolderResolver(
+    const usageFolders = makeUsageFolderResolver(
       projectFolders,
       NodeOS.tmpdir(),
       settings.usageFolderCorrections,
     );
+    const { folderOf } = usageFolders;
+    // Agents often start in a project that only holds others, such as the home folder, and work in
+    // one of those. A session's whole history decides, so its usage stays put across time windows.
+    const cwdTokens = new Map<string, Map<string, number>>();
+    for (const file of filesByDir.flat()) {
+      if (file.cached === undefined) {
+        for (const { sessionId, cwd, totals } of file.records) {
+          if (sessionId.length > 0 && cwd !== undefined) {
+            addCwdTokens(cwdTokens, sessionId, cwd, totalTokens(totals));
+          }
+        }
+        continue;
+      }
+      for (const [sessionId, byCwd] of getFileMeta(file.cached).sessionCwdTokens) {
+        for (const [cwd, tokens] of byCwd) addCwdTokens(cwdTokens, sessionId, cwd, tokens);
+      }
+    }
+    const mainFolders = new Map<string, string | undefined>();
+    const sessionFolder = (folder: string, sessionId: string) => {
+      if (!usageFolders.isHolder(folder)) return folder;
+      if (!mainFolders.has(sessionId)) {
+        mainFolders.set(sessionId, usageFolders.mainFolder(cwdTokens.get(sessionId) ?? []));
+      }
+      return mainFolders.get(sessionId) ?? folder;
+    };
     const aggregator = new UsageAggregator({
       timeZone: input.timeZone,
       sinceDay: input.sinceDay,
@@ -2421,6 +2469,7 @@ export const make = Effect.gen(function* () {
       ...(input.modelFilter === undefined ? {} : { modelFilter: input.modelFilter }),
       t3Sessions,
       folderOf,
+      sessionFolder,
     });
 
     let resolvedAny = false;

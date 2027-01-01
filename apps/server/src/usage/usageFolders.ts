@@ -12,6 +12,17 @@ function contains(parent: string, path: string): boolean {
   return /[\\/]$/.test(parent) || /[\\/]/.test(path[parent.length] ?? "");
 }
 
+export interface UsageFolderResolver {
+  readonly folderOf: (cwd: string) => string;
+  /**
+   * Picks the folder a session did most of its work in, by its tokens per working directory.
+   * Undefined when it never left the temporary folder and the projects that only hold others.
+   */
+  readonly mainFolder: (tokensByCwd: Iterable<readonly [string, number]>) => string | undefined;
+  /** Whether usage in this folder belongs to wherever its session did most of its work. */
+  readonly isHolder: (folder: string) => boolean;
+}
+
 /**
  * Names the folder a working directory's usage counts for: the closest repository or project above
  * it, or each folder on its own in a project that only holds others, such as a home directory.
@@ -21,7 +32,7 @@ export function makeUsageFolderResolver(
   projects: readonly UsageProjectFolders[],
   tempDir: string,
   corrections: Readonly<Record<string, string>> = {},
-): (cwd: string) => string {
+): UsageFolderResolver {
   const tracked = new Set<string>();
   const known = new Set<string>();
   for (const project of projects) {
@@ -58,8 +69,16 @@ export function makeUsageFolderResolver(
     return dir;
   };
 
+  // Folders named in a correction were chosen by hand, so their usage stays.
+  const chosen = new Set(Object.values(corrections).map(trimSeparator));
+  const holders = new Set(
+    projects
+      .map((project) => trimSeparator(project.workspaceRoot))
+      .filter((root) => !tracked.has(root) && !chosen.has(root) && holdsProjects(root)),
+  );
+
   const resolved = new Map<string, string>();
-  return (cwd) => {
+  const folderOf = (cwd: string) => {
     let folder = resolved.get(cwd);
     if (folder === undefined) {
       const path = trimSeparator(cwd);
@@ -68,5 +87,27 @@ export function makeUsageFolderResolver(
       resolved.set(cwd, folder);
     }
     return folder;
+  };
+
+  return {
+    folderOf,
+    isHolder: (folder) => holders.has(folder),
+    mainFolder: (tokensByCwd) => {
+      const tokensByFolder = new Map<string, number>();
+      let main: string | undefined;
+      let most = 0;
+      for (const [cwd, tokens] of tokensByCwd) {
+        const folder = folderOf(cwd);
+        if (folder === temp || holders.has(folder)) continue;
+        tokensByFolder.set(folder, (tokensByFolder.get(folder) ?? 0) + tokens);
+      }
+      for (const [folder, tokens] of tokensByFolder) {
+        if (tokens > most) {
+          main = folder;
+          most = tokens;
+        }
+      }
+      return main;
+    },
   };
 }

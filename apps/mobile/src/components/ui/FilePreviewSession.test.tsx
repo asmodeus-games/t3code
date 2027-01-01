@@ -60,6 +60,10 @@ vi.mock("expo-file-system", () => ({
   },
   FileMode: { ReadOnly: "r" },
 }));
+vi.mock("../ImageDrawingModal.android", () => ({
+  canDrawOnImages: () => false,
+  ImageDrawingModal: () => null,
+}));
 vi.mock("../MediaPreviewHeader", () => ({
   MediaPreviewHeader: ({ media }: { media: ReturnType<typeof useMediaActions> }) =>
     media.actions

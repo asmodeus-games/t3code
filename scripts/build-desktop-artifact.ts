@@ -2868,6 +2868,22 @@ export function resolveDesktopRuntimeDependencies(
   );
 }
 
+/** A feed a fork hosts itself, holding `latest-linux.yml` and the files it names. */
+const resolveHostedPublishConfig = Effect.fn("resolveHostedPublishConfig")(function* (
+  updateChannel: "latest" | "nightly",
+) {
+  const url = yield* Config.String("T3CODE_DESKTOP_UPDATE_URL").pipe(Config.option);
+  const trimmed = Option.getOrUndefined(url)?.trim();
+  if (!trimmed) return undefined;
+  // Without a channel, electron-builder names the manifest after the version's prerelease tag.
+  return {
+    provider: "generic",
+    url: trimmed,
+    channel: updateChannel,
+    useMultipleRangeRequest: false,
+  };
+});
+
 export const resolveGitHubPublishConfig = Effect.fn("resolveGitHubPublishConfig")(function* (
   updateChannel: "latest" | "nightly",
 ) {
@@ -3009,7 +3025,9 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   // Missing publish config infers a GitHub feed from tokens; staging has no repository, so manifest generation would crash.
   buildConfig.publish = null;
   if (!isDesktopPreviewVersion(version)) {
-    const publishConfig = yield* resolveGitHubPublishConfig(updateChannel);
+    const publishConfig =
+      (yield* resolveHostedPublishConfig(updateChannel)) ??
+      (yield* resolveGitHubPublishConfig(updateChannel));
     if (publishConfig) {
       buildConfig.publish = [publishConfig];
     } else if (mockUpdates) {

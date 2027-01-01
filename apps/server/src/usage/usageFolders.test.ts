@@ -3,7 +3,11 @@ import { describe, expect, it } from "vite-plus/test";
 import { makeUsageFolderResolver } from "./usageFolders.ts";
 
 describe("makeUsageFolderResolver", () => {
-  const resolve = makeUsageFolderResolver(
+  const {
+    folderOf: resolve,
+    isHolder,
+    mainFolder,
+  } = makeUsageFolderResolver(
     [
       {
         workspaceRoot: "/home/me",
@@ -36,7 +40,7 @@ describe("makeUsageFolderResolver", () => {
   });
 
   it("reads Windows paths", () => {
-    const windows = makeUsageFolderResolver(
+    const { folderOf: windows } = makeUsageFolderResolver(
       [{ workspaceRoot: "C:\\code", trackedFolders: ["C:\\code\\shop"] }],
       "C:\\Temp",
     );
@@ -45,7 +49,7 @@ describe("makeUsageFolderResolver", () => {
   });
 
   it("lets corrections win over the detected folder", () => {
-    const corrected = makeUsageFolderResolver(
+    const { folderOf: corrected } = makeUsageFolderResolver(
       [{ workspaceRoot: "/home/me", trackedFolders: ["/home/me/shop", "/home/me/mod/plugin"] }],
       "/tmp",
       {
@@ -63,5 +67,32 @@ describe("makeUsageFolderResolver", () => {
     // Another folder altogether.
     expect(corrected("/home/me/shop-tour/web")).toBe("/home/me/shop");
     expect(corrected("/home/me/shop-old")).toBe("/home/me/shop-old");
+  });
+
+  it("finds where a session in a holding project did most of its work", () => {
+    expect(["/home/me", "/home/me/mod", "/srv/site", "/home/me/shop"].filter(isHolder)).toEqual([
+      "/home/me",
+    ]);
+    expect(
+      mainFolder([
+        ["/home/me", 900],
+        ["/tmp/scratch", 800],
+        ["/home/me/Projects/clock", 50],
+        ["/home/me/shop/web", 30],
+        ["/home/me/shop/api", 30],
+      ]),
+    ).toBe("/home/me/shop");
+    expect(
+      mainFolder([
+        ["/home/me", 900],
+        ["/tmp/scratch", 800],
+      ]),
+    ).toBeUndefined();
+  });
+
+  it("leaves usage in a holding project someone chose in a correction", () => {
+    const projects = [{ workspaceRoot: "/home/me", trackedFolders: ["/home/me/shop"] }];
+    const chosen = makeUsageFolderResolver(projects, "/tmp", { "/home/me/notes": "/home/me" });
+    expect(chosen.isHolder("/home/me")).toBe(false);
   });
 });

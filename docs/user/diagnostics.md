@@ -23,6 +23,14 @@ Open **Settings → Maintenance → Diagnostics** (select an environment) to ins
 
 On mobile, startup crashes from the last 7 days are recorded under **Settings → Diagnostics** for bug reports.
 
+## Machine load in thread details
+
+On web and desktop, the thread details card has two views: **Usage** and **Project**. **Usage** shows CPU, GPU, memory and disk for every connected environment. **Project** shows the checkout, branch and repositories.
+
+To watch a computer that doesn't run T3 Code, choose **Add a computer** and enter a name and an SSH host (an alias from the server's `~/.ssh/config`, or `user@host`). The server reads it over SSH, so the computer needs Linux and a key that works without a password. Nothing is installed there, and the connection is open only while a card shows it. Reading never wakes a computer that is off.
+
+GPU load is read from `nvidia-smi` (Linux and Windows) or the `amdgpu` driver (Linux).
+
 ## Inspect local trace files (`t3 trace`)
 
 Summarize latency, rates, interrupts, and failures from the server's rotated trace files directly from the host terminal:

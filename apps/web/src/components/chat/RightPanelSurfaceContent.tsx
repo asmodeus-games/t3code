@@ -67,7 +67,7 @@ interface RightPanelPullRequestProps {
 }
 
 interface RightPanelFileProps {
-  readonly onAttachFile?: ((readFile: () => Promise<File>) => Promise<void>) | undefined;
+  readonly onAttachFile?: ((readFile: () => Promise<File>) => Promise<boolean>) | undefined;
   readonly projectId?: ProjectId | undefined;
   readonly projectName: string | null;
   readonly workspaceRoot: string | undefined;

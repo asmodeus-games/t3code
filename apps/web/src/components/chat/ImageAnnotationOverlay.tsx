@@ -1,10 +1,12 @@
 import {
   addStrokePoint,
+  dragBounds,
+  draggedPath,
   openStrokePath,
   startStroke,
   strokeBounds,
   type StrokeGeometry,
-} from "~/lib/annotationStroke";
+} from "@t3tools/shared/imageAnnotation";
 import type { PreviewAnnotationPoint, PreviewAnnotationRect } from "@t3tools/contracts/ipc";
 import { resolveEventKeys } from "@t3tools/shared/keybindingMatching";
 import { useGT } from "gt-react";
@@ -17,6 +19,8 @@ import {
   SquareIcon,
   TypeIcon,
   Undo2Icon,
+  ZoomInIcon,
+  ZoomOutIcon,
 } from "lucide-react";
 import {
   use,
@@ -28,6 +32,7 @@ import {
   type PointerEvent,
   type Ref,
 } from "react";
+import { createPortal } from "react-dom";
 
 import { isContextMenuOpen } from "../../contextMenuFallback";
 import { createCanvas, readImageColorSpace } from "../../lib/imageCanvas";
@@ -38,7 +43,7 @@ import { cn, isMacPlatform } from "~/lib/utils";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
-import { ZoomableImageNaturalSize } from "./ZoomableImage";
+import { MAX_ZOOM, ZoomableImageSurface } from "./ZoomableImage";
 import { isPressMove } from "~/lib/pressPointer";
 import { textDirection } from "~/textDirection";
 
@@ -98,13 +103,12 @@ interface TextLabel extends PreviewAnnotationPoint {
   readonly bounds: PreviewAnnotationRect;
 }
 
-/** Shapes a drag stretches between its start and end. */
-type DraggedKind = Exclude<DrawnStroke["kind"], "draw">;
-
 type Mark = DrawnStroke | TextLabel;
 
 interface LabelDraft {
   readonly anchor: PreviewAnnotationPoint;
+  /** Where the input opens, as fractions of the visible image: a zoomed image is larger than that. */
+  readonly inputAt: PreviewAnnotationPoint;
   readonly size: number;
   readonly color: string;
   readonly outline: string;
@@ -154,83 +158,6 @@ function annotatedFileName(name: string, mimeType: string): string {
   if (mimeType !== "image/png") return name;
   const dot = name.lastIndexOf(".");
   return `${dot > 0 ? name.slice(0, dot) : name}.png`;
-}
-
-function arrowPath(
-  from: PreviewAnnotationPoint,
-  to: PreviewAnnotationPoint,
-  width: number,
-  image: { width: number; height: number },
-) {
-  const dx = to.x - from.x;
-  const dy = to.y - from.y;
-  const fraction = Math.min(
-    1,
-    dx === 0 ? 1 : ((dx > 0 ? image.width : 0) - from.x) / dx,
-    dy === 0 ? 1 : ((dy > 0 ? image.height : 0) - from.y) / dy,
-  );
-  const length = Math.hypot(dx, dy) * fraction;
-  if (length < width) return null;
-  const tip = { x: from.x + dx * fraction, y: from.y + dy * fraction };
-  const angle = Math.atan2(dy, dx);
-  const head = Math.min(width * 4.5, length * 0.65);
-  const headPoint = (angle: number) => ({
-    x: tip.x - head * Math.cos(angle),
-    y: tip.y - head * Math.sin(angle),
-  });
-  const left = headPoint(angle - Math.PI / 7);
-  const right = headPoint(angle + Math.PI / 7);
-  return `M ${from.x} ${from.y} L ${tip.x} ${tip.y} M ${left.x} ${left.y} L ${tip.x} ${tip.y} L ${right.x} ${right.y}`;
-}
-
-function dragBounds(
-  from: PreviewAnnotationPoint,
-  to: PreviewAnnotationPoint,
-  image: { width: number; height: number },
-  equalSides: boolean,
-): PreviewAnnotationRect {
-  const clamp = (value: number, max: number) => Math.max(0, Math.min(value, max));
-  let width = Math.abs(clamp(to.x, image.width) - from.x);
-  let height = Math.abs(clamp(to.y, image.height) - from.y);
-  if (equalSides) {
-    // The larger side leads, up to the image's nearest edge in the drag's direction.
-    const side = Math.min(
-      Math.max(width, height),
-      to.x < from.x ? from.x : image.width - from.x,
-      to.y < from.y ? from.y : image.height - from.y,
-    );
-    width = side;
-    height = side;
-  }
-  return {
-    x: to.x < from.x ? from.x - width : from.x,
-    y: to.y < from.y ? from.y - height : from.y,
-    width,
-    height,
-  };
-}
-
-/** The path a drag draws, or `null` while it is too small to see. */
-function draggedPath(
-  kind: DraggedKind,
-  from: PreviewAnnotationPoint,
-  to: PreviewAnnotationPoint,
-  strokeWidth: number,
-  image: { width: number; height: number },
-  equalSides: boolean,
-): string | null {
-  if (kind === "arrow") return arrowPath(from, to, strokeWidth, image);
-  if (kind === "line") {
-    return Math.hypot(to.x - from.x, to.y - from.y) < strokeWidth
-      ? null
-      : `M ${from.x} ${from.y} L ${to.x} ${to.y}`;
-  }
-  const { x, y, width, height } = dragBounds(from, to, image, equalSides);
-  if (Math.hypot(width, height) < strokeWidth) return null;
-  if (kind === "box") return `M ${x} ${y} h ${width} v ${height} h ${-width} Z`;
-  const rx = width / 2;
-  const ry = height / 2;
-  return `M ${x} ${y + ry} a ${rx} ${ry} 0 1 0 ${width} 0 a ${rx} ${ry} 0 1 0 ${-width} 0 Z`;
 }
 
 function labelFont(size: number) {
@@ -360,8 +287,8 @@ async function flattenAnnotatedImage(
 }
 
 /**
- * Draws over an image in place: the surface covers the image exactly and the toolbar floats
- * above it, so nothing around the image moves while editing.
+ * Draws over an image in place: the surface covers the image exactly, zooms and scrolls with it,
+ * and the toolbar floats above it, so nothing around the image moves while editing.
  */
 export function ImageAnnotationOverlay({
   target,
@@ -382,7 +309,7 @@ export function ImageAnnotationOverlay({
 }) {
   const gt = useGT();
   const ownerDocument = useOwnerWindow().document;
-  const naturalSize = use(ZoomableImageNaturalSize);
+  const { naturalSize, element: surfaceElement, zoom, zoomTo, panBy } = use(ZoomableImageSurface);
   const [tool, setTool] = useState<AnnotationTool>("draw");
   const [color, setColor] = useState(PRIMARY_COLOR);
   const [marks, setMarks] = useState<ReadonlyArray<Mark>>([]);
@@ -392,6 +319,9 @@ export function ImageAnnotationOverlay({
   const [failed, setFailed] = useState(false);
   const liveLayerRef = useRef<SVGGElement>(null);
   const activeStrokeRef = useRef<ActiveStroke | null>(null);
+  // Fingers on the image: the first draws, a second one turns the gesture into zoom and pan.
+  const touchesRef = useRef(new Map<number, PreviewAnnotationPoint>());
+  const pinchingRef = useRef(false);
   const nextMarkIdRef = useRef(0);
   const labelInputRef = useRef<HTMLInputElement | null>(null);
   const doneButtonRef = useRef<HTMLButtonElement>(null);
@@ -487,13 +417,18 @@ export function ImageAnnotationOverlay({
       undo();
       return;
     }
-    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    // "+" needs Shift on many keyboards.
+    if (event.metaKey || event.ctrlKey || event.altKey || (event.shiftKey && event.key !== "+"))
+      return;
     // Enter on a focused button presses that button instead.
     if (event.key === "Enter" && targetTag !== "BUTTON") {
       event.preventDefault();
       void done();
       return;
     }
+    if (event.key === "+" || event.key === "=") zoomTo(zoom * 1.5);
+    else if (event.key === "-") zoomTo(zoom / 1.5);
+    else if (event.key === "0") zoomTo(1);
     const key = surfaceShortcutKey(event);
     if (key !== null && Object.hasOwn(TOOL_SHORTCUTS, key))
       selectTool(TOOL_SHORTCUTS[key as keyof typeof TOOL_SHORTCUTS]);
@@ -523,7 +458,57 @@ export function ImageAnnotationOverlay({
     };
   };
 
+  const dropStroke = () => {
+    const active = activeStrokeRef.current;
+    if (!active) return;
+    activeStrokeRef.current = null;
+    active.group.remove();
+    onStatusChange({ dirty: marks.length > 0, saving });
+  };
+
+  const liftTouch = (event: PointerEvent<SVGSVGElement>) => {
+    touchesRef.current.delete(event.pointerId);
+    if (touchesRef.current.size === 0) pinchingRef.current = false;
+  };
+
+  const movePinch = (event: PointerEvent<SVGSVGElement>) => {
+    const touches = touchesRef.current;
+    const before = touches.get(event.pointerId);
+    if (!before) return;
+    const after = { x: event.clientX, y: event.clientY };
+    touches.set(event.pointerId, after);
+    const other = [...touches].find(([id]) => id !== event.pointerId)?.[1];
+    if (!other) return;
+    // Only one finger moves per event, so the point between both moves half as far.
+    panBy((after.x - before.x) / 2, (after.y - before.y) / 2);
+    const distance = Math.hypot(before.x - other.x, before.y - other.y);
+    if (distance > 0)
+      zoomTo((zoom * Math.hypot(after.x - other.x, after.y - other.y)) / distance, {
+        x: (after.x + other.x) / 2,
+        y: (after.y + other.y) / 2,
+      });
+  };
+
   const onPointerDown = (event: PointerEvent<SVGSVGElement>) => {
+    if (event.pointerType === "touch") {
+      if (event.isPrimary) {
+        touchesRef.current.clear();
+        pinchingRef.current = false;
+      }
+      touchesRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (touchesRef.current.size > 1) {
+        pinchingRef.current = true;
+        event.currentTarget.setPointerCapture(event.pointerId);
+        dropStroke();
+        return;
+      }
+    }
+    // The middle button drags the zoomed image, since the left one draws.
+    if (event.button === 1 && zoom > 1) {
+      event.preventDefault();
+      event.currentTarget.setPointerCapture(event.pointerId);
+      return;
+    }
     if (event.button !== 0 || saving || activeStrokeRef.current) return;
     doneButtonRef.current?.focus({ preventScroll: true });
     event.preventDefault();
@@ -551,8 +536,15 @@ export function ImageAnnotationOverlay({
     }
     if (tool === "text") {
       finishLabel();
+      const visible = surfaceElement?.parentElement?.getBoundingClientRect();
       setLabelDraft({
         anchor: { x, y },
+        inputAt: visible
+          ? {
+              x: (event.clientX - visible.left) / visible.width,
+              y: (event.clientY - visible.top) / visible.height,
+            }
+          : { x: 0, y: 0 },
         ...labelColors(color),
         size: LABEL_SCREEN_SIZE * scale,
         input: "",
@@ -587,6 +579,15 @@ export function ImageAnnotationOverlay({
 
   // Strokes paint straight into the SVG on pointer input, so drawing never re-renders React.
   const onPointerMove = (event: PointerEvent<SVGSVGElement>) => {
+    if (pinchingRef.current) {
+      movePinch(event);
+      return;
+    }
+    if (event.pointerType === "mouse" && event.buttons === 4) {
+      if (event.currentTarget.hasPointerCapture(event.pointerId))
+        panBy(event.movementX, event.movementY);
+      return;
+    }
     const active = activeStrokeRef.current;
     if (!active || !isPressMove(active, event)) return;
     const { x, y } = toViewPoint(event);
@@ -612,6 +613,7 @@ export function ImageAnnotationOverlay({
   };
 
   const finishStroke = (event: PointerEvent<SVGSVGElement>) => {
+    liftTouch(event);
     const active = activeStrokeRef.current;
     if (!active || active.pointerId !== event.pointerId) return;
     activeStrokeRef.current = null;
@@ -656,55 +658,60 @@ export function ImageAnnotationOverlay({
 
   return (
     <>
-      <svg
-        viewBox={`0 0 ${naturalSize.width} ${naturalSize.height}`}
-        preserveAspectRatio="none"
-        fill="none"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-label={gt`Draw on ${{ name: target.name }}`}
-        role="img"
-        className={cn(
-          "absolute inset-0 size-full touch-none rounded-lg",
-          tool === "text"
-            ? "cursor-text"
-            : tool === "erase"
-              ? "cursor-pointer"
-              : "cursor-crosshair",
-        )}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={finishStroke}
-        onPointerCancel={finishStroke}
-        onLostPointerCapture={(event) => {
-          if (event.target === event.currentTarget) finishStroke(event);
-        }}
-      >
-        {marks.map((mark) =>
-          mark.kind === "text" ? (
-            <ImageTextLabel key={mark.id} label={mark} />
-          ) : (
-            <path
-              key={mark.id}
-              data-outline={mark.kind === "draw" ? undefined : mark.id}
-              d={mark.path}
-              stroke={mark.color}
-              strokeWidth={mark.width}
-            />
-          ),
-        )}
-        {labelDraft?.mark && <ImageTextLabel label={labelDraft.mark} />}
-        <g ref={liveLayerRef} />
-      </svg>
+      {surfaceElement
+        ? createPortal(
+            <svg
+              viewBox={`0 0 ${naturalSize.width} ${naturalSize.height}`}
+              preserveAspectRatio="none"
+              fill="none"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-label={gt`Draw on ${{ name: target.name }}`}
+              role="img"
+              className={cn(
+                "absolute inset-0 size-full touch-none rounded-lg",
+                tool === "text"
+                  ? "cursor-text"
+                  : tool === "erase"
+                    ? "cursor-pointer"
+                    : "cursor-crosshair",
+              )}
+              onPointerDown={onPointerDown}
+              onPointerMove={onPointerMove}
+              onPointerUp={finishStroke}
+              onPointerCancel={finishStroke}
+              onLostPointerCapture={(event) => {
+                if (event.target === event.currentTarget) finishStroke(event);
+              }}
+            >
+              {marks.map((mark) =>
+                mark.kind === "text" ? (
+                  <ImageTextLabel key={mark.id} label={mark} />
+                ) : (
+                  <path
+                    key={mark.id}
+                    data-outline={mark.kind === "draw" ? undefined : mark.id}
+                    d={mark.path}
+                    stroke={mark.color}
+                    strokeWidth={mark.width}
+                  />
+                ),
+              )}
+              {labelDraft?.mark && <ImageTextLabel label={labelDraft.mark} />}
+              <g ref={liveLayerRef} />
+            </svg>,
+            surfaceElement,
+          )
+        : null}
       {labelDraft ? (
         <div
           className="absolute z-10 w-48 rounded-md bg-popover"
           style={{
-            left: `clamp(0px, ${(labelDraft.anchor.x / naturalSize.width) * 100}%, calc(100% - 12rem))`,
+            left: `clamp(0px, ${labelDraft.inputAt.x * 100}%, calc(100% - 12rem))`,
             top:
-              labelDraft.anchor.y > naturalSize.height / 2
-                ? `max(0px, calc(${(labelDraft.anchor.y / naturalSize.height) * 100}% - 2.25rem))`
-                : `calc(${(labelDraft.anchor.y / naturalSize.height) * 100}% + 1.75rem)`,
+              labelDraft.inputAt.y > 0.5
+                ? `max(0px, calc(${labelDraft.inputAt.y * 100}% - 2.25rem))`
+                : `calc(${labelDraft.inputAt.y * 100}% + 1.75rem)`,
           }}
         >
           <Input
@@ -811,6 +818,26 @@ export function ImageAnnotationOverlay({
                 />
               </button>
             ))}
+          </div>
+          <div role="group" aria-label={gt`Zoom`} className="flex items-center">
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              onClick={() => zoomTo(zoom / 1.5)}
+              disabled={zoom <= 1}
+              aria-label={gt`Zoom out`}
+            >
+              <ZoomOutIcon />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              onClick={() => zoomTo(zoom * 1.5)}
+              disabled={zoom >= MAX_ZOOM}
+              aria-label={gt`Zoom in`}
+            >
+              <ZoomInIcon />
+            </Button>
           </div>
           <Button
             variant="ghost"

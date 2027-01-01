@@ -2357,6 +2357,65 @@ describe("UsageService", () => {
     }),
   );
 
+  it.effect("counts the home folder's usage for the project its session worked in", () =>
+    Effect.gen(function* () {
+      const { transcript, settings, home } = yield* setup;
+      const line = (id: number, tokens: number, session: string, cwd: string) =>
+        claudeLine(id, tokens, "claude-fable-5", session).replace("{", `{"cwd":"${cwd}",`);
+      const files = {
+        "session-1": line(1, 100, "session-1", "/me") + line(2, 5, "session-1", "/me/shop/web"),
+        // A subagent keeps its own file under the session of its parent.
+        "agent-1": line(3, 20, "session-1", "/me"),
+        "session-2": line(4, 7, "session-2", "/me"),
+      };
+      yield* Effect.promise(async () => {
+        await NodeFSP.rm(transcript, { force: true });
+        for (const [name, content] of Object.entries(files)) {
+          await NodeFSP.writeFile(
+            NodePath.join(NodePath.dirname(transcript), `${name}.jsonl`),
+            content,
+          );
+        }
+      });
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`INSERT INTO projection_projects ${sql.insert({
+          project_id: "me",
+          title: "me",
+          workspace_root: "/me",
+          scripts_json: "[]",
+          tracked_folders_json: encodeUnknownJsonString([{ path: "/me/shop" }]),
+          created_at: "2026-08-01T00:00:00Z",
+          updated_at: "2026-08-01T00:00:00Z",
+        })}`;
+        const service = yield* UsageService.make;
+        const folders = (input: UsageSummaryInput) =>
+          Effect.map(service.readSummary(input), (summary) =>
+            summary.buckets
+              .map((bucket) => `${bucket.folder} ${bucket.totals.outputTokens}`)
+              .toSorted(),
+          );
+        const expected = ["/me 7", "/me/shop 125"];
+        assert.deepStrictEqual(yield* folders(WINDOW), expected);
+        assert.deepStrictEqual(
+          yield* folders({
+            ...WINDOW,
+            resolution: "hour",
+            sinceTime: "2026-08-01T00:00:00Z",
+            untilTime: "2026-08-02T00:00:00Z",
+          }),
+          expected,
+        );
+        const settingsService = yield* ServerSettings.ServerSettingsService;
+        yield* settingsService.updateSettings({ usageFolderCorrections: { "/me": "/me" } });
+        assert.deepStrictEqual(yield* folders(WINDOW), ["/me 132"]);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(layerService({ prefix: "usage-service-main-folder", home, settings })),
+      );
+    }),
+  );
+
   it.effect("reprices unchanged transcripts when custom prices are added, edited, or removed", () =>
     Effect.gen(function* () {
       const { transcript, settings, home } = yield* setup;

@@ -111,6 +111,8 @@ function resolveAppVariant(value: string | undefined): AppVariant {
   }
 }
 
+// Where a fork's own build looks for its next APK (android.json). Store builds leave it unset.
+const selfUpdateUrl = repoEnv.T3CODE_ANDROID_UPDATE_URL?.trim();
 const personalAndroidPackage = repoEnv.T3CODE_ANDROID_PERSONAL_PACKAGE?.trim();
 const variant = {
   ...VARIANT_CONFIG[APP_VARIANT],
@@ -329,6 +331,7 @@ const config: ExpoConfig = {
     predictiveBackGestureEnabled: true,
     // expo-sensors declares this for its pedometer, which the app does not use.
     blockedPermissions: ["android.permission.ACTIVITY_RECOGNITION"],
+    ...(selfUpdateUrl ? { permissions: ["android.permission.REQUEST_INSTALL_PACKAGES"] } : {}),
     intentFilters: personalAndroidPackage
       ? []
       : [
@@ -506,6 +509,7 @@ const config: ExpoConfig = {
   ],
   extra: {
     appVariant: APP_VARIANT,
+    ...(selfUpdateUrl ? { selfUpdateUrl } : {}),
     iosPersonalTeamBuild: isIosPersonalTeamBuild,
     relay: {
       url: repoEnv.T3CODE_RELAY_URL ?? null,

@@ -2,7 +2,7 @@ import { T, useGT } from "gt-react-native";
 
 import { Button } from "./Button";
 import * as Dialog from "./Dialog";
-import { createContext, useContext, useEffect, useEffectEvent } from "react";
+import { createContext, useContext, useEffect, useEffectEvent, useState } from "react";
 import { Modal, View } from "react-native";
 import ImageViewing from "react-native-image-viewing";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -18,6 +18,7 @@ import type {
   ResolvedFilePreviewDocument,
 } from "./FilePreviewModal.types";
 import { FilePreviewSession } from "./FilePreviewSession";
+import { canDrawOnImages, ImageDrawingModal } from "../ImageDrawingModal.android";
 import { MediaPreviewHeader } from "../MediaPreviewHeader";
 
 export type {
@@ -177,7 +178,9 @@ type ImagePreviewProps = Pick<FilePreviewViewerProps, "onAttachFile"> & {
   readonly onRequestClose: () => void;
 };
 
-const ImagePreviewContext = createContext<ImagePreviewProps | null>(null);
+const ImagePreviewContext = createContext<
+  (ImagePreviewProps & { readonly onDraw: (imageIndex: number) => void }) | null
+>(null);
 
 // Keyed by page so swiping away clears the busy state and aborts pending share preparation.
 function ImagePreviewHeader(header: { readonly imageIndex: number }) {
@@ -198,6 +201,16 @@ function ImagePreviewPageHeader(header: { readonly imageIndex: number }) {
       <MediaPreviewHeader
         title={source?.name ?? gt`Image`}
         media={mediaActions}
+        onDraw={
+          props.onAttachFile &&
+          mediaActions.canReadMedia &&
+          source?.uri &&
+          source.actionsSource &&
+          canDrawOnImages() &&
+          source.actionsSource.mimeType !== "image/svg+xml"
+            ? () => props.onDraw(header.imageIndex)
+            : undefined
+        }
         closeAccessibilityLabel={gt`Close image`}
         onClose={props.onRequestClose}
       />
@@ -215,9 +228,30 @@ function imageViewingProps(source: FilePreviewImages) {
   };
 }
 
-function ImagePreview(props: ImagePreviewProps) {
+function ImagePreview(opened: ImagePreviewProps) {
+  // Drawing replaces the viewer, which comes back to the same image when it is cancelled.
+  const [drawing, setDrawing] = useState(false);
+  const [drawnIndex, setDrawnIndex] = useState<number | null>(null);
+  const props =
+    drawnIndex === null
+      ? opened
+      : { ...opened, source: { ...opened.source, selectedIndex: drawnIndex } };
+  const drawn = drawnIndex === null ? undefined : opened.source.images[drawnIndex]?.actionsSource;
+  if (drawing && drawn && opened.onAttachFile)
+    return (
+      <ImageDrawingModal
+        source={drawn}
+        onAttachFile={opened.onAttachFile}
+        onCancel={() => setDrawing(false)}
+        onAdded={opened.onRequestClose}
+      />
+    );
+  const onDraw = (imageIndex: number) => {
+    setDrawnIndex(imageIndex);
+    setDrawing(true);
+  };
   return (
-    <ImagePreviewContext value={props}>
+    <ImagePreviewContext value={{ ...props, onDraw }}>
       <ImageViewing
         {...imageViewingProps(props.source)}
         visible

@@ -474,6 +474,8 @@ it("names the Changes row's line counts in words for screen readers", async () =
   });
 
   await using _screen = await render(<Panel fixture={fixture} isGitRepo />);
+  // The card opens on usage.
+  await page.getByRole("button", { name: "Project", exact: true }).click();
 
   const changes = page.getByRole("button", { name: /^Changes/ });
   await expect.element(changes).toHaveAccessibleName(/84 additions, 2 deletions/);
@@ -550,6 +552,8 @@ it("lists a linked issue when the project root is not a repository", async () =>
   });
 
   await using _screen = await render(<Panel fixture={fixture} />);
+  // The card opens on usage.
+  await page.getByRole("button", { name: "Project", exact: true }).click();
 
   await expect
     .element(page.getByRole("link", { name: "Issue PROJ-7: Linked from a plain folder" }))
