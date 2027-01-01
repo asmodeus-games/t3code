@@ -37,6 +37,7 @@ import { Input } from "../ui/input";
 import { Label } from "../ui/label";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { HiddenThreadContext } from "./backgroundThread";
+import { ThreadDetailsCollapsible } from "./ThreadDetailsCollapsible";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import {
   MachineLoadRows,
@@ -46,7 +47,6 @@ import {
 } from "./ThreadDetailsMachineLoad";
 import {
   THREAD_DETAILS_PANEL_ICON_CLASS,
-  THREAD_DETAILS_PANEL_LABEL_CLASS,
   THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS,
 } from "./threadDetailsPanelStyles";
 
@@ -87,56 +87,107 @@ export function ThreadDetailsViewSwitch({
 }
 
 function Machine({
+  settingKey,
   name,
   note,
   onRemove,
+  add,
   children,
 }: {
+  readonly settingKey: string;
   readonly name: string;
   readonly note: string | null;
   readonly onRemove?: (() => void) | undefined;
-  readonly children?: ReactNode;
+  /** The button that adds a computer, on the last row only. */
+  readonly add?: ReactNode;
+  /** Null leaves a plain row with nothing to fold. */
+  readonly children: ReactNode;
 }) {
   const gt = useGT();
+  const label = (
+    <>
+      <MonitorIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden />
+      <span className="min-w-0 truncate">{name}</span>
+    </>
+  );
+  const value =
+    note !== null ? (
+      <span
+        className={cn(
+          "shrink-0 text-xs font-normal text-muted-foreground",
+          // Makes room for the remove button that covers it.
+          onRemove &&
+            children !== null &&
+            "group-hover/machine:opacity-0 group-focus-within/machine:opacity-0 pointer-coarse:me-7 pointer-coarse:opacity-100!",
+          add && children !== null && (onRemove ? "me-7 pointer-coarse:me-14" : "me-7"),
+        )}
+      >
+        {note}
+      </span>
+    ) : null;
+  const remove = onRemove ? (
+    <span className="flex opacity-0 group-hover/machine:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
+      <ThreadDetailsControl
+        part="icon"
+        variant="ghost"
+        tone="muted"
+        aria-label={gt`Remove ${{ name }}`}
+        onClick={onRemove}
+      >
+        <XIcon className="size-3.5" aria-hidden />
+      </ThreadDetailsControl>
+    </span>
+  ) : null;
   return (
     <section aria-label={name} className="group/machine flex flex-col">
-      <div className={cn("flex items-center", THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS)}>
-        <MonitorIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden />
-        <h3 className="min-w-0 flex-1 truncate">{name}</h3>
-        {note !== null ? (
-          <span className="shrink-0 text-xs font-normal text-muted-foreground">{note}</span>
-        ) : null}
-        {onRemove ? (
-          <span className="flex opacity-0 group-hover/machine:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
-            <ThreadDetailsControl
-              part="icon"
-              variant="ghost"
-              tone="muted"
-              aria-label={gt`Remove ${{ name }}`}
-              onClick={onRemove}
-            >
-              <XIcon className="size-3.5" aria-hidden />
-            </ThreadDetailsControl>
+      {children === null ? (
+        <div className={cn("flex items-center", THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS)}>
+          {label}
+          <span className="ms-auto flex shrink-0 items-center">
+            {value}
+            {remove}
+            {add}
           </span>
-        ) : null}
-      </div>
-      {children}
+        </div>
+      ) : (
+        <ThreadDetailsCollapsible
+          settingKey={settingKey}
+          label={label}
+          value={value}
+          action={
+            remove || add ? (
+              <>
+                {remove}
+                {add}
+              </>
+            ) : null
+          }
+        >
+          {children}
+        </ThreadDetailsCollapsible>
+      )}
     </section>
   );
 }
 
 function LinkedMachine({
+  environmentId,
   machine,
   onRemove,
+  add,
 }: {
+  readonly environmentId: EnvironmentId;
   readonly machine: LinkedMachineUsage;
   readonly onRemove?: (() => void) | undefined;
+  readonly add?: ReactNode;
 }) {
   const gt = useGT();
   return (
     <Machine
+      settingKey={`machine:${environmentId}:${machine.sshHost}`}
       name={machine.name}
       onRemove={onRemove}
+      add={add}
       note={
         machine.status === "online"
           ? null
@@ -145,9 +196,15 @@ function LinkedMachine({
             : gt({ context: "a computer that is off or unreachable" })`Offline`
       }
     >
-      {machine.resources ? <MachineLoadRows snapshot={machine.resources} /> : null}
-      {machine.detail ? (
-        <p className="px-2.5 pb-1 text-xs break-words text-muted-foreground">{machine.detail}</p>
+      {machine.resources || machine.detail ? (
+        <>
+          {machine.resources ? <MachineLoadRows snapshot={machine.resources} /> : null}
+          {machine.detail ? (
+            <p className="px-2.5 pb-1 text-xs break-words text-muted-foreground">
+              {machine.detail}
+            </p>
+          ) : null}
+        </>
       ) : null}
     </Machine>
   );
@@ -177,12 +234,14 @@ function EnvironmentMachines({
   connected,
   active,
   linkedConfigs,
+  add,
 }: {
   readonly environmentId: EnvironmentId;
   readonly label: string;
   readonly connected: boolean;
   readonly active: boolean;
   readonly linkedConfigs: ReadonlyArray<LinkedMachineConfig>;
+  readonly add: ReactNode;
 }) {
   const gt = useGT();
   const save = useSaveLinkedMachines(environmentId);
@@ -199,7 +258,9 @@ function EnvironmentMachines({
   return (
     <>
       <Machine
+        settingKey={`machine:${environmentId}`}
         name={label}
+        add={connected && linkedConfigs.length > 0 ? null : add}
         note={
           !connected
             ? gt({ context: "a computer that is off or unreachable" })`Offline`
@@ -211,9 +272,11 @@ function EnvironmentMachines({
         {usage ? <MachineLoadRows snapshot={usage.host} pressure={pressure} /> : null}
       </Machine>
       {connected
-        ? linkedConfigs.map((config) => (
+        ? linkedConfigs.map((config, index) => (
             <LinkedMachine
               key={config.sshHost}
+              environmentId={environmentId}
+              add={index === linkedConfigs.length - 1 ? add : null}
               machine={
                 usage?.linked.find((machine) => machine.sshHost === config.sshHost) ?? {
                   ...config,
@@ -365,6 +428,19 @@ export function ThreadDetailsMachines({
   const own = ordered.find((environment) => environment.environmentId === environmentId);
   const linkedOf = (environment: (typeof environments)[number]) =>
     environment.serverConfig?.settings.linkedMachines ?? [];
+  const add =
+    own?.connection.phase === "connected" ? (
+      <ThreadDetailsControl
+        part="icon"
+        variant="ghost"
+        tone="muted"
+        aria-label={gt`Add a computer`}
+        title={gt`Add a computer`}
+        onClick={() => setAdding(true)}
+      >
+        <PlusIcon className="size-3.5" aria-hidden />
+      </ThreadDetailsControl>
+    ) : null;
   return (
     <div
       role="group"
@@ -372,7 +448,7 @@ export function ThreadDetailsMachines({
       data-thread-details-machines
       className="flex flex-col gap-1.5 px-2 pt-1.5 pb-2"
     >
-      {ordered.map((environment) => (
+      {ordered.map((environment, index) => (
         <EnvironmentMachines
           key={environment.environmentId}
           environmentId={environment.environmentId}
@@ -380,21 +456,9 @@ export function ThreadDetailsMachines({
           connected={environment.connection.phase === "connected"}
           active={!hiddenThread && documentVisible}
           linkedConfigs={linkedOf(environment)}
+          add={index === ordered.length - 1 ? add : null}
         />
       ))}
-      {own?.connection.phase === "connected" ? (
-        <ThreadDetailsControl
-          size="xs"
-          variant="ghost"
-          tone="muted"
-          onClick={() => setAdding(true)}
-        >
-          <PlusIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden />
-          <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>
-            <T>Add a computer</T>
-          </span>
-        </ThreadDetailsControl>
-      ) : null}
       {adding && own ? (
         <AddMachineDialog
           environmentId={environmentId}

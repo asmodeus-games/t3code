@@ -641,6 +641,15 @@ export const ClientSettingsSchema = Schema.Struct({
   threadDetailsView: Schema.Literals(["usage", "project"]).pipe(
     Schema.withDecodingDefault(Effect.succeed("usage" as const)),
   ),
+  // Thread details card groups folded or opened by hand, by group key such as "tokens" or
+  // "limits:claudeAgent". True means folded; missing keys use the group's default.
+  threadDetailsCollapsed: Schema.Record(Schema.String, Schema.Boolean).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
+  // Provider instance ids whose limits the card's usage view leaves out. New providers appear.
+  threadDetailsHiddenLimits: Schema.Array(Schema.String).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
   // Sidebar thread row item ids per line ("top", "title", "bottom", "hidden"). Ids missing from
   // every line use the client's default line, so new items appear and unknown ids survive a downgrade.
   sidebarRowLayout: Schema.Record(Schema.String, Schema.Array(Schema.String)).pipe(

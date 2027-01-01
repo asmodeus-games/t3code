@@ -21,6 +21,7 @@ import { ThreadDetailsMachineLoad } from "./ThreadDetailsMachineLoad";
 import { ThreadAutomationsPanel } from "./ThreadAutomationsPanel";
 import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
 import { ThreadRepositorySections } from "./ThreadRepositorySections";
+import { ThreadDetailsProviderLimits } from "./ThreadDetailsProviderLimits";
 import { ThreadDetailsTokens } from "./ThreadDetailsTokens";
 import { ThreadServersPanel } from "./ThreadServersPanel";
 import {
@@ -355,13 +356,15 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
             visible.tasks && props.taskList ? (
               <ThreadDetailsTasks plan={props.taskList} compact={density !== "full"} />
             ) : null,
-          usage: visible.usage ? (
-            <ThreadDetailsUsage
-              {...props.usage}
-              environmentId={props.environmentId}
-              cwd={props.gitCwd}
-            />
-          ) : null,
+          // The usage view lists every provider's limits below the blocks.
+          usage:
+            showsProject && visible.usage ? (
+              <ThreadDetailsUsage
+                {...props.usage}
+                environmentId={props.environmentId}
+                cwd={props.gitCwd}
+              />
+            ) : null,
           context:
             visible.context && props.usage.contextWindow ? (
               <ThreadDetailsContext usage={props.usage.contextWindow} />
@@ -409,6 +412,13 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                 </ThreadDetailsControl>
               </div>
             </div>
+            {showsProject ? null : (
+              <ThreadDetailsProviderLimits
+                environmentId={props.environmentId}
+                sources={props.usage.sources}
+                cwd={props.gitCwd}
+              />
+            )}
 
             <Menu
               open={menuPosition !== null}

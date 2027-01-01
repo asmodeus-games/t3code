@@ -72,6 +72,49 @@ export function resolveThreadHttpQuotas(
   );
 }
 
+/**
+ * The 5-hour and weekly limits of every provider in use, whichever one the thread runs on. A
+ * provider that has neither, such as one billed by the month, keeps what it reports.
+ */
+export function resolveProviderLimits(
+  providers: readonly ServerProvider[],
+  sources: UsageLimitSourceSnapshots,
+  now: number,
+) {
+  return providers.flatMap((provider) => {
+    if (!provider.enabled || !provider.installed) return [];
+    const resolved = resolveThreadDetailsLimits(provider.instanceId, null, providers, sources, now);
+    const limits = resolved?.kind === "instance" ? resolved.limits : undefined;
+    // An agent that cannot report limits would only ever say so.
+    const reports = resolved !== null && limits?.unavailable?.reason !== "unsupported";
+    const unreadable = limits !== undefined && limitsNotice(limits) !== null;
+    const reported = [
+      ...(!reports || unreadable
+        ? []
+        : resolved.kind === "pool"
+          ? resolved.windows
+          : resolved.limits.windows
+      ).map((window) => ({
+        key: `${window.kind}:${window.id}`,
+        accountLabel: undefined,
+        window,
+      })),
+      ...resolveThreadHttpQuotas(provider.instanceId, sources),
+    ];
+    if (!reports && reported.length === 0) return [];
+    const rolling = reported.filter(
+      ({ window }) => window.kind === "session" || window.kind === "weekly",
+    );
+    return [
+      {
+        provider,
+        unreadable: reported.length === 0 ? limits : undefined,
+        windows: rolling.length > 0 ? rolling : reported,
+      },
+    ];
+  });
+}
+
 export function nextPoolReset(window: LimitPoolWindow, now: number) {
   const pooled = window.members.length > 1;
   return (
