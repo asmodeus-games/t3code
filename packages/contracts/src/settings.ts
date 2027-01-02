@@ -1,5 +1,6 @@
 import { ReadAloudPreference } from "./readAloud.ts";
 import { EasDeviceHostConfigs, SimlockDeviceHostConfigs, SshDeviceHostConfigs } from "./device.ts";
+import { LinkedMachineConfigs } from "./linkedMachine.ts";
 import {
   AuthOrchestrationOperateScope,
   AuthAccessWriteScope,
@@ -366,6 +367,7 @@ export const LoadBalancingWeights = Schema.Record(
 );
 
 export const DiffColorScheme = Schema.Literals(["red-green", "blue-orange"]);
+export type DiffColorScheme = typeof DiffColorScheme.Type;
 
 export const ChatWidth = Schema.Literals(["comfortable", "wide", "full"]);
 export type ChatWidth = typeof ChatWidth.Type;
@@ -576,6 +578,8 @@ export const ClientSettingsSchema = Schema.Struct({
   // Mirrors ServerSettings.githubStarPromptDismissed; synced directly rather than via UnifiedSettings.
   githubStarPromptDismissed: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   labsWarningAccepted: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Shows the hidden Labs section. Typing its phrase into settings search sets this. */
+  hiddenSettingsUnlocked: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   persistComposerContextStrip: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
@@ -617,6 +621,7 @@ export const ClientSettingsSchema = Schema.Struct({
   toolCallVisibility: ToolCallVisibility.pipe(
     Schema.withDecodingDefault(Effect.succeed("showAll" as const)),
   ),
+  foldBackgroundUpdates: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   openThreadsAtLastUserMessage: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
@@ -636,6 +641,19 @@ export const ClientSettingsSchema = Schema.Struct({
   threadDetailsOrder: Schema.Array(Schema.String).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
+  // What the thread details card shows first: the load of every machine, or the project's rows.
+  threadDetailsView: Schema.Literals(["usage", "project"]).pipe(
+    Schema.withDecodingDefault(Effect.succeed("usage" as const)),
+  ),
+  // Thread details card groups folded or opened by hand, by group key such as "tokens" or
+  // "limits:claudeAgent". True means folded; missing keys use the group's default.
+  threadDetailsCollapsed: Schema.Record(Schema.String, Schema.Boolean).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
+  // Provider instance ids whose limits the card's usage view leaves out. New providers appear.
+  threadDetailsHiddenLimits: Schema.Array(Schema.String).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
   // Sidebar thread row item ids per line ("top", "title", "bottom", "hidden"). Ids missing from
   // every line use the client's default line, so new items appear and unknown ids survive a downgrade.
   sidebarRowLayout: Schema.Record(Schema.String, Schema.Array(Schema.String)).pipe(
@@ -644,7 +662,6 @@ export const ClientSettingsSchema = Schema.Struct({
   // When `sidebarRowLayout` last changed here or by an agent; only newer agent sets apply.
   sidebarRowLayoutSetAt: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   sidebarWorkingShelfEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-  sidebarThreadGroupTint: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   sidebarProjectGroupingMode: SidebarProjectGroupingMode.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_PROJECT_GROUPING_MODE)),
   ),
@@ -710,11 +727,9 @@ export type ClientSettings = typeof ClientSettingsSchema.Type;
 
 /** Labs toggles saved on the client. Full telemetry reports the names of those that are on. */
 export const CLIENT_LABS_SETTING_KEYS = [
-  "boringSidebarEnabled",
-  "boringSidebarMultilineRows",
-  "sidebarThreadGroupTint",
   "threadPopoutWindowsEnabled",
   "keepRunningInTray",
+  "foldBackgroundUpdates",
 ] as const satisfies ReadonlyArray<keyof ClientSettings>;
 export type ClientSettingsPatch = Partial<ClientSettings>;
 
@@ -830,6 +845,10 @@ export function makeProviderSettingsSchema<const Fields extends Schema.Struct.Fi
 export const CodexSettings = makeProviderSettingsSchema(
   {
     setupMode: Schema.optionalKey(Schema.Literals(["managed", "existing"])).pipe(
+      Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
+    ),
+    /** The user moved it off its ChatGPT connection, so clients offer the way back. */
+    switchedFromChatGpt: Schema.optionalKey(Schema.Boolean).pipe(
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
     ),
     enabled: Schema.Boolean.pipe(
@@ -1508,7 +1527,7 @@ export const StorageCleanupSettings = Schema.Struct({
 export type StorageCleanupSettings = typeof StorageCleanupSettings.Type;
 
 export const DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT = 500;
-export const MAX_WORKFLOW_SKIPPED_RUNS_KEPT = 10_000;
+const MAX_WORKFLOW_SKIPPED_RUNS_KEPT = 10_000;
 const WorkflowSkippedRunsKept = Schema.Int.check(
   Schema.isBetween({ minimum: 0, maximum: MAX_WORKFLOW_SKIPPED_RUNS_KEPT }),
 );
@@ -1540,6 +1559,18 @@ export function codexMcpToolApprovalKey(approval: CodexMcpToolApproval): string 
   return JSON.stringify([approval.projectId, approval.instanceId, approval.server, approval.tool]);
 }
 
+// The settings file leaves out values at their default, so each limit needs its own.
+const UsageReservePercent = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 99 })).pipe(
+  Schema.withDecodingDefault(Effect.succeed(0)),
+);
+/** Percent of each provider's 5-hour and weekly allowance to keep free; 0 is off. */
+export const UsageReserves = Schema.Struct({
+  session: UsageReservePercent,
+  weekly: UsageReservePercent,
+});
+export type UsageReserves = typeof UsageReserves.Type;
+export const DEFAULT_USAGE_RESERVES: UsageReserves = { session: 0, weekly: 0 };
+
 export const ServerSettings = Schema.Struct({
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
@@ -1552,7 +1583,7 @@ export const ServerSettings = Schema.Struct({
   ),
 
   worktreesDirectory: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
-  /** Labs beta: prepare new worktrees while typing or, on macOS, clone them from a cached checkout. */
+  /** Prepare new worktrees while typing or, on macOS, clone them from a cached checkout. */
   fastWorktreeCheckout: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Labs: deletes tool calls and reasoning of idle threads, and tool output from before a compaction. */
   deleteOldToolCalls: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
@@ -1578,6 +1609,11 @@ export const ServerSettings = Schema.Struct({
   ),
   /** Holds an OS sleep inhibitor while any run is active; closing a laptop lid still sleeps it. */
   keepAwakeWhileAgentsWork: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /**
+   * While someone uses this environment from a computer, a finished turn waits up to two minutes to
+   * be read before phones alert. Approvals, questions and failures never wait.
+   */
+  holdPhoneAlertsAtComputer: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   /** New T3 Connect device keys wait for approval from someone already trusted here. */
   requireConnectDeviceApproval: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
@@ -1646,6 +1682,8 @@ export const ServerSettings = Schema.Struct({
   deviceHosts: SshDeviceHostConfigs.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   easDeviceHosts: EasDeviceHostConfigs.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   simlockDeviceHosts: SimlockDeviceHostConfigs.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  /** Other computers whose load thread details show; read over SSH. */
+  linkedMachines: LinkedMachineConfigs.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   sidebarAutoSettleAfterDays: Schema.NullOr(SidebarAutoSettleAfterDays).pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_AUTO_SETTLE_AFTER_DAYS)),
   ),
@@ -1655,6 +1693,10 @@ export const ServerSettings = Schema.Struct({
   idleCompaction: Schema.optionalKey(IdleCompactionMode),
   snoozeLimitedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   autoResumeLimitedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Soft limits: agents stop when only this much of an allowance is left. */
+  usageReserves: UsageReserves.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_USAGE_RESERVES)),
+  ),
   snoozePresets: SnoozePresetSettings.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SNOOZE_PRESETS)),
   ),
@@ -1677,6 +1719,11 @@ export const ServerSettings = Schema.Struct({
    * groups and refuses agent edits; threads keep their group.
    */
   threadGroupsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /**
+   * Beta: captains, threads that delegate their work and message the user on purpose. Off stops new
+   * promotions; a thread that is already a captain stays one.
+   */
+  captainsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Beta: durable workflows from the workflows folder of the T3 home. Off runs none of them. */
   workflowsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Skipped top-level runs kept per workflow; older ones are deleted. */
@@ -1750,6 +1797,7 @@ export const ServerSettings = Schema.Struct({
   worktreeSubmodules: ForwardCompatibleNullable(WorktreeSubmodules).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  /** Where new projects and clones go and the folder browser opens. Empty keeps each default. */
   addProjectBaseDirectory: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   /** Clones default to `<addProjectBaseDirectory>/<host>/<owner>/<repo>`, like ghq. */
   ghqCloneLayout: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
@@ -1822,6 +1870,14 @@ export const ServerSettings = Schema.Struct({
   ),
 
   usageModelAliases: Schema.Record(TrimmedNonEmptyString, TrimmedNonEmptyString).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
+
+  /**
+   * Which folder usage counts for when the detected one is wrong. A path mapped to itself counts
+   * as one folder with everything inside it; any other entry moves one folder's usage to another.
+   */
+  usageFolderCorrections: Schema.Record(TrimmedNonEmptyString, TrimmedNonEmptyString).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
 
@@ -2395,6 +2451,7 @@ export const ServerSettingsPatch = Schema.Struct({
   autoUpdateProviders: Schema.optionalKey(Schema.Boolean),
   continueThreadsAfterServerUpdate: Schema.optionalKey(Schema.Boolean),
   keepAwakeWhileAgentsWork: Schema.optionalKey(Schema.Boolean),
+  holdPhoneAlertsAtComputer: Schema.optionalKey(Schema.Boolean),
   requireConnectDeviceApproval: Schema.optionalKey(Schema.Boolean),
   enableAgentBrowserAccess: Schema.optionalKey(Schema.Boolean),
   enablePreviewTunnel: Schema.optionalKey(Schema.Boolean),
@@ -2446,18 +2503,21 @@ export const ServerSettingsPatch = Schema.Struct({
   deviceHosts: Schema.optionalKey(SshDeviceHostConfigs),
   easDeviceHosts: Schema.optionalKey(EasDeviceHostConfigs),
   simlockDeviceHosts: Schema.optionalKey(SimlockDeviceHostConfigs),
+  linkedMachines: Schema.optionalKey(LinkedMachineConfigs),
   sidebarAutoSettleAfterDays: Schema.optionalKey(Schema.NullOr(SidebarAutoSettleAfterDays)),
   compactIdleThreads: Schema.optionalKey(LegacyCompactIdleThreads),
   idleCompaction: Schema.optionalKey(IdleCompactionMode),
   sidebarAutoSettleKeepPullRequests: Schema.optionalKey(Schema.Boolean),
   sidebarAutoSettleOnMerge: Schema.optionalKey(Schema.Boolean),
   autoResumeLimitedThreads: Schema.optionalKey(Schema.Boolean),
+  usageReserves: Schema.optionalKey(UsageReserves),
   snoozeLimitedThreads: Schema.optionalKey(Schema.Boolean),
   snoozePresets: Schema.optionalKey(SnoozePresetSettings),
   hiddenThreadTags: Schema.optionalKey(Schema.Array(Schema.String)),
   hideTaggedThreads: Schema.optionalKey(Schema.Boolean),
   guestSharingEnabled: Schema.optionalKey(Schema.Boolean),
   threadGroupsEnabled: Schema.optionalKey(Schema.Boolean),
+  captainsEnabled: Schema.optionalKey(Schema.Boolean),
   workflowsEnabled: Schema.optionalKey(Schema.Boolean),
   workflowSkippedRunsKept: Schema.optionalKey(WorkflowSkippedRunsKept),
   promptSuggestionsEnabled: Schema.optionalKey(Schema.Boolean),
@@ -2549,6 +2609,10 @@ export const ServerSettingsPatch = Schema.Struct({
   ),
 
   usageModelAliases: Schema.optionalKey(
+    Schema.Record(TrimmedNonEmptyString, Schema.NullOr(TrimmedNonEmptyString)),
+  ),
+
+  usageFolderCorrections: Schema.optionalKey(
     Schema.Record(TrimmedNonEmptyString, Schema.NullOr(TrimmedNonEmptyString)),
   ),
   /**

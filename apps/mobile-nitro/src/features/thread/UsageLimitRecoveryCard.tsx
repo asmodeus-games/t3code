@@ -11,6 +11,7 @@ import {
   CHATGPT_USAGE_URL,
   CHATGPT_WORKSPACE_ADMIN_REQUEST,
   CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
+  SOFT_USAGE_LIMIT_CODE,
 } from "@t3tools/shared/usageLimits";
 import { msg } from "gt-i18n";
 import { useState } from "react";
@@ -40,6 +41,8 @@ const formatResetDate = (iso: string) =>
 export function UsageLimitRecoveryCard(props: {
   readonly thread: EnvironmentThreadShell;
   readonly environmentId: EnvironmentId;
+  /** Resumes the run now, which goes past a soft limit; null while it cannot resume. */
+  readonly onContinue: (() => Promise<void>) | null;
 }) {
   if (props.thread.runtime?.status !== "failed" || !props.thread.latestRun?.runId) return null;
   return <UsageLimitRecoveryCardContent {...props} />;
@@ -48,10 +51,12 @@ export function UsageLimitRecoveryCard(props: {
 function UsageLimitRecoveryCardContent(props: {
   readonly thread: EnvironmentThreadShell;
   readonly environmentId: EnvironmentId;
+  /** Resumes the run now, which goes past a soft limit; null while it cannot resume. */
+  readonly onContinue: (() => Promise<void>) | null;
 }) {
   const theme = useTheme();
   const m = useMessages();
-  const { thread, environmentId } = props;
+  const { thread, environmentId, onContinue } = props;
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -82,6 +87,7 @@ function UsageLimitRecoveryCardContent(props: {
   const code = thread.runtime?.lastErrorCode;
   // OpenAI's partner guidelines specify the ChatGPT notice and its action.
   const workspaceLimit = code === CHATGPT_WORKSPACE_USAGE_LIMIT_CODE;
+  const softLimit = code === SOFT_USAGE_LIMIT_CODE;
   const chatGptLimit = workspaceLimit || code === CHATGPT_USAGE_LIMIT_CODE;
   if (
     thread.runtime?.status !== "failed" ||
@@ -170,21 +176,32 @@ function UsageLimitRecoveryCardContent(props: {
             "You've reached your workspace's limit for using your ChatGPT plan in other apps. Copy a request to ask your workspace admin for increased usage limits.",
           ),
         )
-    : chatGptLimit
-      ? (resetText ?? m(msg("Review your usage settings in ChatGPT.")))
-      : retryPending
-        ? m(msg("Usage limit reached. Waiting to retry."))
-        : resetDate !== null
-          ? resumesUpcoming
-            ? m(msg`Usage limit reached. Resumes ${{ date: resetDate }}.`)
-            : resetPassed
-              ? m(msg`Usage limit reached. Reset ${{ date: resetDate }}.`)
-              : m(msg`Usage limit reached. Resets ${{ date: resetDate }}.`)
-          : m(
-              msg(
-                "Usage limit reached. The provider did not report a reset time. Retry manually when your limit is available.",
-              ),
-            );
+    : softLimit
+      ? resetText
+      : chatGptLimit
+        ? (resetText ?? m(msg("Review your usage settings in ChatGPT.")))
+        : retryPending
+          ? m(msg("Usage limit reached. Waiting to retry."))
+          : resetDate !== null
+            ? resumesUpcoming
+              ? m(msg`Usage limit reached. Resumes ${{ date: resetDate }}.`)
+              : resetPassed
+                ? m(msg`Usage limit reached. Reset ${{ date: resetDate }}.`)
+                : m(msg`Usage limit reached. Resets ${{ date: resetDate }}.`)
+            : m(
+                msg(
+                  "Usage limit reached. The provider did not report a reset time. Retry manually when your limit is available.",
+                ),
+              );
+
+  const continueAnyway =
+    softLimit && onContinue !== null
+      ? () => {
+          setError(null);
+          setActionPending(true);
+          void onContinue().finally(() => setActionPending(false));
+        }
+      : null;
 
   return (
     <View
@@ -205,16 +222,25 @@ function UsageLimitRecoveryCardContent(props: {
           <Text fontSize={14} fontWeight="medium" color={theme.foreground}>
             {m(msg("ChatGPT usage limit reached"))}
           </Text>
+        ) : softLimit ? (
+          <Text fontSize={14} fontWeight="medium" color={theme.warningForeground}>
+            {m(msg("Soft limit reached"))}
+          </Text>
         ) : null}
-        <Text fontSize={14} color={chatGptLimit ? theme.muted : theme.warningForeground}>
-          {message}
-        </Text>
+        {message === null ? null : (
+          <Text
+            fontSize={14}
+            color={chatGptLimit || softLimit ? theme.muted : theme.warningForeground}
+          >
+            {message}
+          </Text>
+        )}
         {workspaceLimit && isRetry && resumes && resetText !== null ? (
           <Text fontSize={14} color={theme.muted}>
             {resetText}
           </Text>
         ) : null}
-        {chatGptLimit || canSchedule ? (
+        {chatGptLimit || canSchedule || continueAnyway !== null ? (
           // The margins cancel the 44 pt touch height so the links sit 8 pt under the text.
           <View
             layout={{
@@ -227,6 +253,13 @@ function UsageLimitRecoveryCardContent(props: {
           >
             {chatGptLimit ? (
               <RecoveryAction label={action.label} disabled={actionPending} onPress={action.run} />
+            ) : null}
+            {continueAnyway !== null ? (
+              <RecoveryAction
+                label={m(msg("Continue anyway"))}
+                disabled={actionPending}
+                onPress={continueAnyway}
+              />
             ) : null}
             {canSchedule ? (
               <>
@@ -272,7 +305,11 @@ function RecoveryAction(props: {
       disabled={props.disabled}
       layout={{ minHeight: 44, justifyContent: "center" }}
     >
-      <Text fontSize={14} fontWeight="medium" color={props.disabled ? theme.muted : theme.primary}>
+      <Text
+        fontSize={14}
+        fontWeight="medium"
+        color={props.disabled ? theme.muted : theme.primaryText}
+      >
         {props.label}
       </Text>
     </Pressable>

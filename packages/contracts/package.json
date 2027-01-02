@@ -1,6 +1,6 @@
 {
   "name": "@t3tools/contracts",
-  "version": "0.1.17",
+  "version": "0.1.18",
   "private": true,
   "files": [
     "dist"
@@ -41,6 +41,7 @@
     "./ipc": "./src/ipc.ts",
     "./issue": "./src/issue.ts",
     "./keybindings": "./src/keybindings.ts",
+    "./linkedMachine": "./src/linkedMachine.ts",
     "./managedPolicy": "./src/managedPolicy.ts",
     "./mcpApps": "./src/mcpApps.ts",
     "./milestones": "./src/milestones.ts",

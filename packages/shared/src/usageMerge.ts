@@ -38,8 +38,24 @@ export interface ModelTotals {
   readonly tokenShare: number;
 }
 
+/** What agents used while working in one folder of one environment. */
+export interface FolderTotals {
+  readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string;
+  /** Null for usage whose provider does not record where it ran. */
+  readonly folder: string | null;
+  readonly costUsd: number;
+  readonly totalTokens: number;
+  readonly records: number;
+  readonly unpricedRecords: number;
+  readonly costShare: number;
+  readonly tokenShare: number;
+}
+
 /** When every record lacks rates, costUsd is unknown and must not be displayed as a dollar figure. */
-export function isModelCostUnknown(model: ModelTotals): boolean {
+export function isModelCostUnknown(
+  model: Pick<ModelTotals, "records" | "unpricedRecords">,
+): boolean {
   return model.records > 0 && model.unpricedRecords >= model.records;
 }
 
@@ -141,6 +157,7 @@ export interface MergedUsage {
   readonly sessions: number;
   readonly providers: readonly ProviderTotals[];
   readonly models: readonly ModelTotals[];
+  readonly folders: readonly FolderTotals[];
   readonly daily: readonly DailyTotals[];
   readonly hourly: readonly HourlyTotals[];
   readonly costQuality: CostQuality;
@@ -204,7 +221,10 @@ function claimSources(
   environments: readonly EnvironmentUsage[],
   sourceKey: (fingerprint: UsageSourceFingerprint) => string,
 ): {
-  readonly ownerScanByFingerprint: ReadonlyMap<string, { readonly source: UsageSource }>;
+  readonly ownerScanByFingerprint: ReadonlyMap<
+    string,
+    { readonly environment: EnvironmentUsage; readonly source: UsageSource }
+  >;
   readonly supplementalBucketsByEnvironment: ReadonlyMap<EnvironmentId, ReadonlySet<UsageBucket>>;
   readonly sessionsByFingerprint: ReadonlyMap<string, number>;
   readonly duplicates: readonly string[];
@@ -261,15 +281,16 @@ function claimSources(
       }
       const supplemental =
         supplementalBucketsByEnvironment.get(environment.environmentId) ?? new Set<UsageBucket>();
-      let added = false;
+      // One cell can span several folders, so it is only claimed after the whole source.
+      const added = new Set<string>();
       for (const bucket of bucketsForSource(environment.summary, source)) {
         const cell = bucketKey(bucket);
         if (seen.has(cell)) continue;
-        seen.add(cell);
         supplemental.add(bucket);
-        added = true;
+        added.add(cell);
       }
-      if (!added) continue;
+      if (added.size === 0) continue;
+      for (const cell of added) seen.add(cell);
       supplementalBucketsByEnvironment.set(environment.environmentId, supplemental);
       sessionsByFingerprint.set(
         key,
@@ -328,6 +349,115 @@ function ownedContribution(
   };
 }
 
+const periodOf = (bucket: UsageBucket) => bucket.hourStart ?? bucket.day;
+
+function recordsByPeriod(buckets: readonly UsageBucket[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const bucket of buckets) {
+    counts[periodOf(bucket)] = (counts[periodOf(bucket)] ?? 0) + bucket.records;
+  }
+  return counts;
+}
+
+/** Periods where the counted readings of an account's history hold events `own` lacks. */
+function periodsGainedElsewhere(
+  environment: EnvironmentUsage,
+  own: UsageSource,
+  environments: readonly EnvironmentUsage[],
+  claims: ReturnType<typeof claimSources>,
+  sourceKey: (fingerprint: UsageSourceFingerprint) => string,
+) {
+  const key = sourceKey(own.fingerprint);
+  const gained = (other: EnvironmentUsage, source: UsageSource) => {
+    let theirs = source.accountEvents;
+    let ours = own.accountEvents ?? {};
+    if (theirs === undefined) {
+      // Older servers send no counts. Their buckets have them, unless filtered differently.
+      theirs = recordsByPeriod(bucketsForSource(other.summary, source));
+      ours =
+        JSON.stringify(other.summary.modelFilter) ===
+        JSON.stringify(environment.summary.modelFilter)
+          ? recordsByPeriod(bucketsForSource(environment.summary, own))
+          : {};
+    }
+    return Object.keys(theirs).filter((period) => theirs[period]! > (ours[period] ?? 0));
+  };
+  const owner = claims.ownerScanByFingerprint.get(key);
+  const periods =
+    owner === undefined || owner.source === own ? [] : gained(owner.environment, owner.source);
+  for (const other of environments) {
+    const supplemental = claims.supplementalBucketsByEnvironment.get(other.environmentId);
+    if (supplemental === undefined) continue;
+    for (const source of other.summary.sources) {
+      if (source === own || sourceKey(source.fingerprint) !== key) continue;
+      const added = new Set(
+        bucketsForSource(other.summary, source)
+          .filter((bucket) => supplemental.has(bucket))
+          .map(periodOf),
+      );
+      if (added.size > 0) periods.push(...gained(other, source).filter((p) => added.has(p)));
+    }
+  }
+  return periods;
+}
+
+/**
+ * What one environment adds to the merged totals. A server fills gaps in the account history it
+ * read. When the reading counted from another environment has more events while those turns ran,
+ * they may be the same turns, so that period's filled turns are left out.
+ */
+function contributionOf(
+  environment: EnvironmentUsage,
+  environments: readonly EnvironmentUsage[],
+  claims: ReturnType<typeof claimSources>,
+  sourceKey: (fingerprint: UsageSourceFingerprint) => string,
+) {
+  const { ownerScanByFingerprint } = claims;
+  let { buckets, sessionsByProvider } = ownedContribution(
+    environment,
+    ownerScanByFingerprint,
+    claims.supplementalBucketsByEnvironment.get(environment.environmentId) ?? new Set(),
+    claims.sessionsByFingerprint,
+    sourceKey,
+  );
+  for (const fill of environment.summary.sources) {
+    const { accountFill, fingerprint } = fill;
+    if (accountFill === undefined) continue;
+    if (ownerScanByFingerprint.get(sourceKey(fingerprint))?.source !== fill) continue;
+    const own = environment.summary.sources.find(
+      (source) =>
+        source.fingerprint.provider === fingerprint.provider &&
+        source.fingerprint.resolvedHomePath === accountFill.account,
+    );
+    if (own === undefined) continue;
+    const gained = periodsGainedElsewhere(environment, own, environments, claims, sourceKey);
+    if (gained.length === 0) continue;
+
+    const overlaps = (period: string) => {
+      const [first, last] = accountFill.spans?.[period] ?? [period, period];
+      return gained.some((other) => other >= first && other <= last);
+    };
+    buckets = buckets.filter(
+      (bucket) =>
+        bucket.provider !== fingerprint.provider ||
+        bucket.sourcePath !== fingerprint.resolvedHomePath ||
+        !overlaps(periodOf(bucket)),
+    );
+    let lostSessions = 0;
+    for (const { count, periods } of accountFill.sessions) {
+      // The events that replaced a session's turns in one period likely count that session.
+      if (periods.some(overlaps)) lostSessions += count;
+    }
+    if (lostSessions > 0) {
+      sessionsByProvider = new Map(sessionsByProvider).set(
+        fingerprint.provider,
+        (sessionsByProvider.get(fingerprint.provider) ?? 0) - lostSessions,
+      );
+    }
+  }
+  return { buckets, sessionsByProvider };
+}
+
 function bucketTokens(bucket: UsageBucket): number {
   // reasoningTokens is a subset of outputTokens and must not be added again.
   return (
@@ -365,8 +495,7 @@ export function usageByComputer(
   const sourceKey = sourceIdentity(
     current.flatMap(({ summary }) => summary.sources.map(({ fingerprint }) => fingerprint)),
   );
-  const { ownerScanByFingerprint, supplementalBucketsByEnvironment, sessionsByFingerprint } =
-    claimSources(current, sourceKey);
+  const claims = claimSources(current, sourceKey);
   let computers: Array<{
     readonly environmentIds: EnvironmentId[];
     readonly folders: Set<string>;
@@ -394,13 +523,7 @@ export function usageByComputer(
         read.map(({ fingerprint }) => [fingerprint.provider, { usd: 0, t3Usd: 0 }]),
       ),
     };
-    const { buckets } = ownedContribution(
-      environment,
-      ownerScanByFingerprint,
-      supplementalBucketsByEnvironment.get(environment.environmentId) ?? new Set(),
-      sessionsByFingerprint,
-      sourceKey,
-    );
+    const { buckets } = contributionOf(environment, current, claims, sourceKey);
     for (const { provider, costUsd, t3CostUsd = 0 } of buckets) {
       add(computer.spend, provider, { usd: costUsd, t3Usd: t3CostUsd });
     }
@@ -430,6 +553,7 @@ const EMPTY_MERGED: MergedUsage = {
   sessions: 0,
   providers: [],
   models: [],
+  folders: [],
   daily: [],
   hourly: [],
   costQuality: {
@@ -476,12 +600,7 @@ export function mergeUsage(
       environment.summary.sources.map((source) => source.fingerprint),
     ),
   );
-  const {
-    ownerScanByFingerprint,
-    supplementalBucketsByEnvironment,
-    sessionsByFingerprint,
-    duplicates,
-  } = claimSources(current, sourceKey);
+  const claims = claimSources(current, sourceKey);
 
   let costUsd = 0;
   let uncachedInputTokens = 0;
@@ -513,6 +632,10 @@ export function mergeUsage(
       unpricedTokens: number;
     }
   >();
+  const folderAccumulator = new Map<
+    string,
+    { -readonly [K in keyof Omit<FolderTotals, "costShare" | "tokenShare">]: FolderTotals[K] }
+  >();
   const dailyAccumulator = new Map<
     string,
     {
@@ -534,13 +657,7 @@ export function mergeUsage(
   const contributingEnvironments: EnvironmentId[] = [];
 
   for (const environment of current) {
-    const { buckets, sessionsByProvider } = ownedContribution(
-      environment,
-      ownerScanByFingerprint,
-      supplementalBucketsByEnvironment.get(environment.environmentId) ?? new Set(),
-      sessionsByFingerprint,
-      sourceKey,
-    );
+    const { buckets, sessionsByProvider } = contributionOf(environment, current, claims, sourceKey);
     if (buckets.length > 0) contributingEnvironments.push(environment.environmentId);
 
     for (const [providerKind, providerSessions] of sessionsByProvider) {
@@ -624,6 +741,22 @@ export function mergeUsage(
       }
       modelAccumulator.set(modelKey, model);
 
+      const folderKey = JSON.stringify([environment.environmentId, bucket.folder ?? null]);
+      const folder = folderAccumulator.get(folderKey) ?? {
+        environmentId: environment.environmentId,
+        environmentLabel: environment.label,
+        folder: bucket.folder ?? null,
+        costUsd: 0,
+        totalTokens: 0,
+        records: 0,
+        unpricedRecords: 0,
+      };
+      folder.costUsd += bucket.costUsd;
+      folder.totalTokens += tokens;
+      folder.records += bucket.records;
+      folder.unpricedRecords += bucket.unpricedRecords;
+      folderAccumulator.set(folderKey, folder);
+
       const day = dailyAccumulator.get(bucket.day) ?? {
         costUsd: 0,
         totalTokens: 0,
@@ -688,6 +821,14 @@ export function mergeUsage(
     }))
     .sort((a, b) => b.costUsd - a.costUsd || b.totalTokens - a.totalTokens);
 
+  const folders: FolderTotals[] = [...folderAccumulator.values()]
+    .map((totals) => ({
+      ...totals,
+      costShare: costUsd === 0 ? 0 : totals.costUsd / costUsd,
+      tokenShare: totalTokens === 0 ? 0 : totals.totalTokens / totalTokens,
+    }))
+    .sort((a, b) => b.costUsd - a.costUsd || b.totalTokens - a.totalTokens);
+
   const daily: DailyTotals[] = [...dailyAccumulator.entries()]
     .map(([day, totals]) => ({
       day,
@@ -713,6 +854,7 @@ export function mergeUsage(
     sessions,
     providers,
     models,
+    folders,
     daily,
     hourly,
     costQuality: {
@@ -738,7 +880,7 @@ export function mergeUsage(
       ...speedCost,
       standard: Math.max(0, costUsd - speedCost.fast - speedCost.ultrafast),
     },
-    duplicateSources: duplicates,
+    duplicateSources: claims.duplicates,
     contributingEnvironments,
     contractMismatches,
   };

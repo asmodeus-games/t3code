@@ -16,6 +16,7 @@
     "backgroundCompactionEnabled": { "value": false, "locked": true },
     "branchNameInstructions": { "value": "", "locked": true },
     "branchNamePrefix": { "value": "corp", "locked": false },
+    "captainsEnabled": { "value": false, "locked": true },
     "branchNamingMode": { "value": "static", "locked": true },
     "cloudSpeechCredentials": {
       "value": { "openai": "", "xai": "", "openrouter": "", "elevenlabs": "" },
@@ -60,8 +61,10 @@
     "guestSharingEnabled": { "value": false, "locked": true },
     "hiddenThreadTags": { "value": [], "locked": true },
     "hideTaggedThreads": { "value": false, "locked": true },
+    "holdPhoneAlertsAtComputer": { "value": false, "locked": true },
     "idleCompaction": { "value": "off", "locked": true },
     "keepAwakeWhileAgentsWork": { "value": true, "locked": true },
+    "linkedMachines": { "value": [], "locked": true },
     "mcpServers": { "value": {}, "locked": true },
     "newWorktreesStartFromOrigin": { "value": true, "locked": true },
     "offeredSourceControlProviders": { "value": {}, "locked": true },
@@ -142,6 +145,8 @@
       "locked": true
     },
     "usagePriceOverrides": { "value": {}, "locked": true },
+    "usageFolderCorrections": { "value": {}, "locked": true },
+    "usageReserves": { "value": { "session": 10, "weekly": 10 }, "locked": true },
     "workflowSkippedRunsKept": { "value": 500, "locked": true },
     "workflowsEnabled": { "value": false, "locked": true },
     "worktreeCleanup": { "value": { "mode": "off" }, "locked": true },

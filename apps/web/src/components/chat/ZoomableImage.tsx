@@ -21,7 +21,7 @@ import { AttachmentImage } from "../media/AttachmentImage";
 import { cancelDetachedImage } from "../media/cancelDetachedImage";
 import { isPressMove } from "~/lib/pressPointer";
 
-const MAX_ZOOM = 8;
+export const MAX_ZOOM = 8;
 
 // Subtract the caption strip, matching dialog CSS's --native-titlebar-height.
 function readViewerSize(view: Window) {
@@ -49,10 +49,25 @@ function subscribeViewerSize(view: Window, onChange: () => void) {
   };
 }
 
-/** The shown image's natural size, for an overlay drawn in its pixel space. */
-export const ZoomableImageNaturalSize = createContext({ width: 0, height: 0 });
+/** The shown image, for an overlay drawn over it in its pixel space. */
+export const ZoomableImageSurface = createContext<{
+  readonly naturalSize: { readonly width: number; readonly height: number };
+  /** Covers the whole image and zooms and scrolls with it; marks are drawn in here. */
+  readonly element: HTMLElement | null;
+  readonly zoom: number;
+  /** Keeps `point`, in window coordinates, in place. Without it, the middle of the view. */
+  readonly zoomTo: (zoom: number, point?: { x: number; y: number }) => void;
+  readonly panBy: (x: number, y: number) => void;
+}>({
+  naturalSize: { width: 0, height: 0 },
+  element: null,
+  zoom: 1,
+  zoomTo: () => {},
+  panBy: () => {},
+});
 
 export interface ZoomableImageHandle {
+  rememberPan: () => void;
   pan: (key: string) => boolean;
 }
 
@@ -68,12 +83,13 @@ export function ZoomableImage({
   name: string;
   mimeType?: string | undefined;
   onError: () => void;
-  /** Covers the image at its fitted size; zoom and pan are off while it is shown. */
+  /** Draws over the image through `ZoomableImageSurface`; clicks no longer zoom while it is shown. */
   overlay?: ReactNode;
   ref?: Ref<ZoomableImageHandle>;
 }) {
   const gt = useGT();
   const viewportRef = useRef<HTMLDivElement>(null);
+  const savedPan = useRef<ScrollToOptions | null>(null);
   const [mounted, setMounted] = useState(false);
   const [naturalSize, setNaturalSize] = useState({ width: 0, height: 0 });
   const view = useOwnerWindow();
@@ -81,8 +97,8 @@ export function ZoomableImage({
     (onChange) => subscribeViewerSize(view, onChange),
     () => getViewerSize(view),
   );
-  const [zoomState, setZoom] = useState(1);
-  const zoom = overlay ? 1 : zoomState;
+  const [zoom, setZoom] = useState(1);
+  const [surface, setSurface] = useState<HTMLElement | null>(null);
   // A resized viewer refits the image.
   const [zoomViewerSize, setZoomViewerSize] = useState(viewerSize);
   if (zoomViewerSize !== viewerSize) {
@@ -117,6 +133,12 @@ export function ZoomableImage({
   useImperativeHandle(
     ref,
     () => ({
+      rememberPan() {
+        const viewport = viewportRef.current;
+        if (viewport && zoom > 1) {
+          savedPan.current = { left: viewport.scrollLeft, top: viewport.scrollTop };
+        }
+      },
       pan(key) {
         const viewport = viewportRef.current;
         if (!viewport || zoom <= 1) return false;
@@ -151,7 +173,7 @@ export function ZoomableImage({
   const changeZoom = (next: number, point?: { x: number; y: number }) => {
     const viewport = viewportRef.current;
     const clamped = Math.min(MAX_ZOOM, Math.max(1, next));
-    if (!viewport || overlay || zoom === clamped) return;
+    if (!viewport || zoom === clamped) return;
     const bounds = viewport.getBoundingClientRect();
     const x = point ? point.x - bounds.left : viewport.clientWidth / 2;
     const y = point ? point.y - bounds.top : viewport.clientHeight / 2;
@@ -169,6 +191,11 @@ export function ZoomableImage({
   const attachViewport = (viewport: HTMLDivElement) => {
     viewportRef.current = viewport;
     setMounted(true);
+    // Drawing temporarily fits the image, which resets both scroll offsets.
+    if (!overlay && savedPan.current) {
+      viewport.scrollTo(savedPan.current);
+      savedPan.current = null;
+    }
     // Trackpad pinch arrives as a ctrlKey wheel; plain wheels pan through native overflow scrolling.
     // React's onWheel is passive and cannot stop the browser's own page zoom.
     const wheel = (event: WheelEvent) => {
@@ -212,6 +239,8 @@ export function ZoomableImage({
         onKeyDown={(event) => {
           if (event.ctrlKey || event.metaKey || event.altKey) return;
           if (event.key === "Enter" || event.key === " ") {
+            // Enter saves a drawing.
+            if (overlay) return;
             event.preventDefault();
             if (!event.repeat) changeZoom(zoom > 1 ? 1 : 2);
           } else if (event.key === "+" || event.key === "=") {
@@ -270,32 +299,44 @@ export function ZoomableImage({
           setDragging(false);
         }}
       >
-        <AttachmentImage
-          ref={cancelDetachedImage}
-          name={name}
-          mimeType={mimeType}
-          // A discarded render never attaches the ref that cancels the download.
-          src={mounted ? src : undefined}
-          alt={name}
-          draggable={false}
-          className="block max-w-none select-none"
-          style={
-            naturalSize.width ? { width, height } : { maxWidth: "var(--media-width)", maxHeight }
-          }
-          onLoad={(event) => {
-            setNaturalSize({
-              width: event.currentTarget.naturalWidth,
-              height: event.currentTarget.naturalHeight,
-            });
-          }}
-          onError={onError}
-        />
+        <div ref={setSurface} className="relative w-max">
+          <AttachmentImage
+            ref={cancelDetachedImage}
+            name={name}
+            mimeType={mimeType}
+            // A discarded render never attaches the ref that cancels the download.
+            src={mounted ? src : undefined}
+            alt={name}
+            draggable={false}
+            className="block max-w-none select-none"
+            style={
+              naturalSize.width ? { width, height } : { maxWidth: "var(--media-width)", maxHeight }
+            }
+            onLoad={(event) => {
+              setNaturalSize({
+                width: event.currentTarget.naturalWidth,
+                height: event.currentTarget.naturalHeight,
+              });
+            }}
+            onError={onError}
+          />
+        </div>
       </div>
       <span className="sr-only" aria-live="polite">
         {gt`${{ percent: Math.round(zoom * 100) }}% zoom`}
       </span>
       {overlay && naturalSize.width ? (
-        <ZoomableImageNaturalSize value={naturalSize}>{overlay}</ZoomableImageNaturalSize>
+        <ZoomableImageSurface
+          value={{
+            naturalSize,
+            element: surface,
+            zoom,
+            zoomTo: changeZoom,
+            panBy: (x, y) => viewportRef.current?.scrollBy(-x, -y),
+          }}
+        >
+          {overlay}
+        </ZoomableImageSurface>
       ) : null}
     </div>
   );

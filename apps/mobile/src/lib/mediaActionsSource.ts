@@ -3,6 +3,7 @@ import type { AssetResource } from "@t3tools/contracts/assets";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { FileBackedComposerAttachment } from "./composerImages";
 
+/** Resolves to whether the file is now in the message. */
 export type AttachPreviewFile = (
   loadFile: (signal: AbortSignal) => Promise<{
     readonly uri: string;
@@ -10,7 +11,7 @@ export type AttachPreviewFile = (
     readonly mimeType: string;
     readonly dispose: () => void;
   } | null>,
-) => Promise<void>;
+) => Promise<boolean>;
 
 export type MediaActionsSource = {
   readonly reference?: MediaReference;

@@ -17,6 +17,8 @@ export interface UsageRecord {
   readonly model: string;
   readonly rateModel?: string;
   readonly sessionId: string;
+  /** The agent's working directory at the time, where the provider records one. */
+  readonly cwd?: string;
   readonly totals: UsageTokenTotals;
   /** The part of `totals.cacheCreationTokens` written with a 1-hour TTL. */
   readonly cacheCreation1hTokens?: number;
@@ -24,8 +26,22 @@ export interface UsageRecord {
   readonly speed: UsageSpeed;
   /** Number of underlying model requests summed into a turn summary when > 1. */
   readonly modelCalls?: number;
+  /** A whole turn's total over an unknown number of requests, so no long-context rate applies. */
+  readonly requestSizeUnknown?: true;
   readonly unresolvedServiceTierTurnId?: string;
   readonly dedupeKey: string | null;
+}
+
+const directories = new Map<string, string>();
+
+/** One string per directory: thousands of records share each one, and every parsed line has its own copy. */
+export function usageCwd(value: unknown): { cwd?: string } {
+  if (typeof value !== "string" || value.length === 0) return {};
+  const known = directories.get(value);
+  if (known !== undefined) return { cwd: known };
+  if (directories.size >= 10_000) directories.clear();
+  directories.set(value, value);
+  return { cwd: value };
 }
 
 export const EMPTY_TOTALS: UsageTokenTotals = {
@@ -97,6 +113,15 @@ export interface ProviderUsageScan {
     | readonly { readonly path: string; readonly records: readonly UsageRecord[] }[]
     | null;
   readonly refreshing?: true;
+  /**
+   * Set when this is an account's history that can leave out usage. Turns T3 Code recorded on
+   * these instances between `sinceMs` and `untilMs` fill its gaps.
+   */
+  readonly accountHistory?: {
+    readonly instanceIds: ReadonlyArray<ProviderInstanceId>;
+    readonly sinceMs: number;
+    readonly untilMs: number;
+  };
 }
 
 export interface ProviderUsageScanInput<Config> {
@@ -126,6 +151,8 @@ export type ProviderUsageReader<Config, R> =
       readonly kind: "transcripts";
       readonly provider: UsageProviderKind;
       readonly format: TranscriptUsageFormat<unknown>;
+      /** The transcript's session id from the id T3 Code stores for its thread, when they differ. */
+      readonly sessionIdOf?: (nativeThreadId: string) => string | undefined;
       readonly resolveServiceTiers?: (
         records: readonly UsageRecord[],
       ) => Effect.Effect<ReadonlyMap<UsageRecord, UsageSpeed>, never, R>;

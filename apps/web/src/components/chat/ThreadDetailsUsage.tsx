@@ -41,7 +41,7 @@ import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collaps
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { UsageAccessDialog } from "../usage/UsageAccessDialog";
 import { AccountChip, accountInitials } from "../usage/UsageLimitsPooled";
-import { readUsagePagePreferences, saveUsagePagePreferences } from "../usage/usagePagePreferences";
+import { saveUsagePagePreferences } from "../usage/usagePagePreferences";
 import { formatContextWindowCompactionMessage } from "./compaction.logic";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
@@ -83,7 +83,7 @@ function limitTone(left: number, ahead: boolean): UsageTone {
 }
 
 function openUsageLimits() {
-  saveUsagePagePreferences({ ...readUsagePagePreferences(), metric: "limits" });
+  saveUsagePagePreferences({ metric: "limits" });
 }
 
 export function ThreadDetailsUsage({
@@ -271,23 +271,12 @@ export function ThreadDetailsUsage({
                 </span>
               </CollapsibleTrigger>
               <CollapsiblePanel>
-                <div className="mx-px flex flex-wrap gap-x-3 gap-y-1 px-2.5 pt-0.5">
-                  {limits.flatMap(({ key, reading }) => {
-                    const { weeklyMembers } = reading;
-                    const props = { anchor: limitsRef, now, showUsed, accountLabel };
-                    if (!weeklyMembers) {
-                      return <LimitRow key={key} {...props} reading={reading} />;
-                    }
-                    return weeklyMembers.map((member) => (
-                      <LimitRow
-                        key={JSON.stringify([key, member.account.key])}
-                        {...props}
-                        member={member}
-                        reading={limitReading(member.window, now, showUsed)}
-                      />
-                    ));
-                  })}
-                </div>
+                <LimitRows
+                  limits={limits.map((limit) => ({ ...limit, accountLabel }))}
+                  anchor={limitsRef}
+                  now={now}
+                  showUsed={showUsed}
+                />
               </CollapsiblePanel>
             </Collapsible>
           );
@@ -298,7 +287,7 @@ export function ThreadDetailsUsage({
 }
 
 /** Limits that need T3 to read the agent's sign-in, which the user has not allowed yet. */
-function UsageAccessRow({
+export function UsageAccessRow({
   environmentId,
   instanceId,
   providers,
@@ -442,7 +431,7 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
   );
 }
 
-function limitReading(
+export function limitReading(
   window: ServerProviderUsageWindow | LimitPoolWindow,
   now: number,
   showUsed: boolean,
@@ -470,12 +459,41 @@ function limitReading(
   return { window, pool, weeklyMembers, left, displayed, pace, timeLeft, next, ahead, tone };
 }
 
-function limitValueColor(tone: UsageTone) {
+export function limitValueColor(tone: UsageTone) {
   return tone === "error"
     ? "text-error-foreground"
     : tone === "warning"
       ? "text-warning-foreground"
       : "text-foreground";
+}
+
+export function LimitRows({
+  limits,
+  ...props
+}: Pick<Parameters<typeof LimitRow>[0], "anchor" | "now" | "showUsed"> & {
+  readonly limits: readonly {
+    readonly key: string;
+    readonly reading: ReturnType<typeof limitReading>;
+    readonly accountLabel: string | undefined;
+  }[];
+}) {
+  return (
+    <div className="mx-px flex flex-wrap gap-x-3 gap-y-1 px-2.5 pt-0.5 text-xs">
+      {limits.flatMap(({ key, reading, accountLabel }) =>
+        reading.weeklyMembers
+          ? reading.weeklyMembers.map((member) => (
+              <LimitRow
+                key={JSON.stringify([key, member.account.key])}
+                {...props}
+                accountLabel={accountLabel}
+                member={member}
+                reading={limitReading(member.window, props.now, props.showUsed)}
+              />
+            ))
+          : [<LimitRow key={key} {...props} accountLabel={accountLabel} reading={reading} />],
+      )}
+    </div>
+  );
 }
 
 function LimitRow({

@@ -7,7 +7,11 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
 import { describe, expect, it } from "vite-plus/test";
 
-import { poolSources, resolveThreadDetailsLimits } from "./ThreadDetailsUsage.logic";
+import {
+  poolSources,
+  resolveProviderLimits,
+  resolveThreadDetailsLimits,
+} from "./ThreadDetailsUsage.logic";
 
 const now = Date.parse("2026-10-30T12:00:00.000Z");
 const checkedAt = "2026-10-30T11:59:00.000Z";
@@ -122,5 +126,75 @@ describe("resolveThreadDetailsLimits", () => {
       kind: "pool",
       rows: [{ label: "Session", left: 70, accounts: 1, from: { hubs: ["Hub"], signedIn: false } }],
     });
+  });
+});
+
+describe("resolveProviderLimits", () => {
+  const limitWindow = (id: string, kind: "session" | "weekly" | "monthly") => ({
+    id,
+    kind,
+    label: id,
+    usedPercent: 20,
+  });
+  const provider = (
+    id: string,
+    usageLimits: ServerProviderUsageLimits | undefined,
+    changes: Partial<ServerProvider> = {},
+  ): ServerProvider => {
+    const { usageLimits: _own, ...base } = claudeInstance(unsupported);
+    return {
+      ...base,
+      instanceId: ProviderInstanceId.make(id),
+      driver: ProviderDriverKind.make(id),
+      auth: { status: "authenticated" },
+      ...(usageLimits ? { usageLimits } : {}),
+      ...changes,
+    };
+  };
+  const ids = (providers: readonly ServerProvider[]) =>
+    resolveProviderLimits(providers, [], now).map((entry) => [
+      String(entry.provider.instanceId),
+      entry.windows.map(({ window }) => window.id),
+    ]);
+
+  it("lists the 5-hour and weekly limits of every provider in use", () => {
+    const limits = {
+      checkedAt,
+      windows: [
+        limitWindow("five", "session"),
+        limitWindow("week", "weekly"),
+        limitWindow("month", "monthly"),
+      ],
+    };
+    expect(
+      ids([
+        provider("claudeAgent", limits),
+        provider("antigravity", limits),
+        provider("disabled", limits, { enabled: false }),
+        provider("missing", limits, { installed: false }),
+        provider("silent", undefined),
+        provider("unsupported", unsupported),
+      ]),
+    ).toEqual([
+      ["claudeAgent", ["five", "week"]],
+      ["antigravity", ["five", "week"]],
+    ]);
+  });
+
+  it("keeps a monthly limit when the provider has no shorter one", () => {
+    const limits = { checkedAt, windows: [limitWindow("month", "monthly")] };
+    expect(ids([provider("cursor", limits)])).toEqual([["cursor", ["month"]]]);
+  });
+
+  it("keeps a provider whose limits still need access or could not be read", () => {
+    const needsAccess = { checkedAt, windows: [], needsUsageAccess: true } as const;
+    const failed = { checkedAt, windows: [], unavailable: { reason: "probeFailed" } } as const;
+    expect(
+      resolveProviderLimits(
+        [provider("claudeAgent", needsAccess), provider("codex", failed)],
+        [],
+        now,
+      ).map(({ unreadable }) => unreadable),
+    ).toMatchObject([{ needsUsageAccess: true }, { unavailable: { reason: "probeFailed" } }]);
   });
 });

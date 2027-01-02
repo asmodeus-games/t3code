@@ -65,6 +65,156 @@ describe("ExpandedImageDialog", () => {
     }
   });
 
+  const sentImage = (width: number, height: number) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d")!;
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, width, height);
+    return { src: canvas.toDataURL(), name: "agent.png", mimeType: "image/png" };
+  };
+
+  /** Where the saved copy differs from the white original. */
+  const markedArea = async (file: File) => {
+    const bitmap = await createImageBitmap(file);
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+    const context = canvas.getContext("2d")!;
+    context.drawImage(bitmap, 0, 0);
+    const { data } = context.getImageData(0, 0, bitmap.width, bitmap.height);
+    const area = { left: Infinity, top: Infinity, right: -1, bottom: -1 };
+    for (let index = 0; index < data.length; index += 4) {
+      if (data[index + 1]! > 200) continue;
+      const x = (index / 4) % bitmap.width;
+      const y = Math.floor(index / 4 / bitmap.width);
+      area.left = Math.min(area.left, x);
+      area.right = Math.max(area.right, x);
+      area.top = Math.min(area.top, y);
+      area.bottom = Math.max(area.bottom, y);
+    }
+    return { width: bitmap.width, height: bitmap.height, ...area };
+  };
+
+  it("draws on a zoomed detail of a sent image and adds the copy to the message", async () => {
+    await page.viewport(1280, 800);
+    const onClose = vi.fn();
+    const added: File[] = [];
+    const onAttachFile = async (readFile: () => Promise<File>) => {
+      added.push(await readFile());
+      return true;
+    };
+    await using _screen = await render(
+      <ExpandedImageDialog
+        preview={{ images: [sentImage(1000, 600)], index: 0 }}
+        onClose={onClose}
+        onAttachFile={onAttachFile}
+      />,
+      { router: false },
+    );
+    await userEvent.click(page.getByRole("button", { name: "Draw on image" }));
+    const surface = page.getByRole("img", { name: /Draw on/ });
+    await expect.element(surface).toBeVisible();
+    const fitted = surface.element().getBoundingClientRect();
+    await userEvent.click(page.getByRole("button", { name: "Draw a line (L)" }));
+    for (let step = 0; step < 3; step++)
+      await userEvent.click(page.getByRole("button", { name: "Zoom in" }));
+    const zoomed = surface.element().getBoundingClientRect();
+    expect(zoomed.width / fitted.width).toBeCloseTo(1.5 ** 3, 1);
+
+    // A 100 px drag in the middle of the window covers far fewer pixels of the image.
+    const scale = 1000 / zoomed.width;
+    const from = { x: 600, y: 400 };
+    const to = { x: 700, y: 400 };
+    const pointer = (type: string, at: { x: number; y: number }, buttons: number) =>
+      act(() => {
+        surface.element().dispatchEvent(
+          new PointerEvent(type, {
+            bubbles: true,
+            pointerId: 1,
+            pointerType: "mouse",
+            button: 0,
+            buttons,
+            clientX: at.x,
+            clientY: at.y,
+          }),
+        );
+      });
+    surface.element().setPointerCapture = () => {};
+    await pointer("pointerdown", from, 1);
+    await pointer("pointermove", to, 1);
+    await pointer("pointerup", to, 0);
+    await userEvent.click(page.getByRole("button", { name: "Add to chat" }));
+
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(added).toHaveLength(1);
+    const area = await markedArea(added[0]!);
+    expect(area).toMatchObject({ width: 1000, height: 600 });
+    const lineWidth = 4 * scale;
+    expect(Math.abs(area.left - ((from.x - zoomed.left) * scale - lineWidth / 2))).toBeLessThan(2);
+    expect(Math.abs(area.right - ((to.x - zoomed.left) * scale + lineWidth / 2))).toBeLessThan(2);
+    expect(Math.abs((area.top + area.bottom) / 2 - (from.y - zoomed.top) * scale)).toBeLessThan(2);
+  });
+
+  it("keeps the drawing when the copy could not be added", async () => {
+    await page.viewport(1280, 800);
+    const onClose = vi.fn();
+    await using _screen = await render(
+      <ExpandedImageDialog
+        preview={{ images: [sentImage(1000, 600)], index: 0 }}
+        onClose={onClose}
+        onAttachFile={async () => false}
+      />,
+      { router: false },
+    );
+    await userEvent.click(page.getByRole("button", { name: "Draw on image" }));
+    const surface = page.getByRole("img", { name: /Draw on/ });
+    await userEvent.dragAndDrop(surface, surface, {
+      sourcePosition: { x: 100, y: 100 },
+      targetPosition: { x: 300, y: 200 },
+    });
+    await userEvent.click(page.getByRole("button", { name: "Add to chat" }));
+    await expect.element(page.getByRole("alert")).toBeVisible();
+    expect(surface.element().querySelectorAll("path")).toHaveLength(1);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("zooms with two fingers instead of drawing", async () => {
+    await page.viewport(1280, 800);
+    await using _screen = await render(
+      <ExpandedImageDialog
+        preview={{ images: [sentImage(1000, 600)], index: 0 }}
+        onClose={vi.fn()}
+        onAttachFile={async () => true}
+      />,
+      { router: false },
+    );
+    await userEvent.click(page.getByRole("button", { name: "Draw on image" }));
+    const surface = page.getByRole("img", { name: /Draw on/ });
+    await expect.element(surface).toBeVisible();
+    const before = surface.element().getBoundingClientRect();
+    const session = cdp();
+    const touch = (type: "touchStart" | "touchMove" | "touchEnd", points: [number, number][]) =>
+      session.send("Input.dispatchTouchEvent", {
+        type,
+        touchPoints: points.map(([x, y], id) => ({ x, y, id })),
+      });
+    await touch("touchStart", [[600, 400]]);
+    await touch("touchStart", [
+      [600, 400],
+      [700, 400],
+    ]);
+    for (const spread of [20, 40, 60])
+      await touch("touchMove", [
+        [600 - spread, 400],
+        [700 + spread, 400],
+      ]);
+    await touch("touchEnd", []);
+    await vi.waitFor(() =>
+      expect(surface.element().getBoundingClientRect().width / before.width).toBeGreaterThan(1.8),
+    );
+    expect(surface.element().querySelectorAll("path")).toHaveLength(0);
+  });
+
   it("disables Draw on image when the image fails to load", async () => {
     const file = new File(["not an image"], "shot.png", { type: "image/png" });
     const edit = { file, name: "shot.png", mimeType: "image/png", save: vi.fn() };

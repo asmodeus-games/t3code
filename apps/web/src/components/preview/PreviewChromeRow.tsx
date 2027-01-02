@@ -48,6 +48,8 @@ interface Props {
   pickActive?: boolean | undefined;
   pickDisabled?: boolean | undefined;
   pickDisabledReason?: string | undefined;
+  /** Replaces the annotate label where the button marks up a screenshot instead. */
+  pickLabel?: string | undefined;
   trailingActions?: ReactNode;
   leadingActions?: ReactNode;
 }
@@ -78,6 +80,7 @@ export function PreviewChromeRow({
   pickActive,
   pickDisabled,
   pickDisabledReason,
+  pickLabel,
   trailingActions,
   leadingActions,
 }: Props) {
@@ -178,11 +181,13 @@ export function PreviewChromeRow({
                     if (event.nativeEvent.isComposing || event.keyCode === 229) {
                       // A trusted Enter would still submit the form implicitly.
                       if (event.key === "Enter") event.preventDefault();
+                      if (event.key === "Escape") event.stopPropagation();
                       return;
                     }
                     if (event.key === "Enter") submit(event);
                     if (event.key === "Escape") {
                       event.preventDefault();
+                      event.stopPropagation();
                       setDraft(url);
                       inputRef.current?.blur();
                     }
@@ -201,7 +206,7 @@ export function PreviewChromeRow({
           {onOpenInBrowser && !inputFocused ? (
             <InputGroupAddon align="inline-end">
               {}
-              <span className="pointer-events-none flex opacity-0 transition-opacity focus-within:pointer-events-auto focus-within:opacity-100 group-hover/address:pointer-events-auto group-hover/address:opacity-100">
+              <span className="pointer-events-none flex opacity-0 transition-opacity focus-within:pointer-events-auto focus-within:opacity-100 group-hover/address:pointer-events-auto group-hover/address:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100">
                 <SharedTooltipTrigger
                   render={
                     <Button
@@ -236,7 +241,9 @@ export function PreviewChromeRow({
                 aria-description={
                   pickDisabled && pickDisabledReason ? pickDisabledReason : undefined
                 }
-                aria-label={pickActive ? gt`Cancel annotation` : gt`Annotate preview`}
+                aria-label={
+                  pickActive ? gt`Cancel annotation` : (pickLabel ?? gt`Annotate preview`)
+                }
                 aria-pressed={pickActive ? "true" : "false"}
                 type="button"
               />
@@ -246,7 +253,7 @@ export function PreviewChromeRow({
                 ? pickDisabledReason
                 : pickActive
                   ? gt`Cancel annotation (Esc)`
-                  : gt`Annotate elements, regions, and drawings`
+                  : (pickLabel ?? gt`Annotate elements, regions, and drawings`)
             }
           >
             <MousePointerClick className={cn(pickActive && "text-primary")} />

@@ -395,3 +395,35 @@ describe("mergeUsage", () => {
     });
   });
 });
+
+describe("folders", () => {
+  const source = { provider: "claude" as const, hostId: "mac", homePath: "/home/.claude" };
+  const environment = (buckets: readonly UsageBucket[]): EnvironmentUsage => ({
+    environmentId: "env" as EnvironmentId,
+    label: "server",
+    summary: summary(buckets, [source]),
+  });
+
+  it("adds up each folder over days and models without changing the total", () => {
+    const merged = mergeUsage(
+      [
+        environment([
+          bucket({ folder: "/shop" }),
+          bucket({ folder: "/shop", model: "claude-opus-5", costUsd: 5 }),
+          bucket({ folder: "/clock", costUsd: 20 }),
+          bucket({ costUsd: 5 }),
+        ]),
+      ],
+      USAGE_CONTRACT_VERSION,
+    );
+    expect(merged.folders.map((entry) => [entry.folder, entry.costUsd, entry.totalTokens])).toEqual(
+      [
+        ["/clock", 20, 1160],
+        ["/shop", 15, 2320],
+        [null, 5, 1160],
+      ],
+    );
+    expect(merged.totalTokens).toBe(4640);
+    expect(merged.folders.reduce((sum, entry) => sum + entry.tokenShare, 0)).toBeCloseTo(1);
+  });
+});

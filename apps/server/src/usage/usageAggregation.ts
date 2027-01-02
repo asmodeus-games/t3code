@@ -125,10 +125,16 @@ export interface AggregateOptions {
   readonly rateModel?: (provider: UsageRecord["provider"], model: string) => string | undefined;
   readonly modelFilter?: UsageModelFilter;
   readonly resolution?: UsageResolution;
+  /** Maps a record's working directory to the folder its usage counts for. */
+  readonly folderOf?: (cwd: string) => string;
+  /** Moves a folder's usage to another one that fits its session better. */
+  readonly sessionFolder?: (folder: string, sessionId: string) => string;
   readonly sinceTimeMs?: number;
   readonly untilTimeMs?: number;
   /** Sessions T3 Code ran, by the provider's own id. Claude's subagents carry their parent's. */
   readonly t3Sessions?: ReadonlySet<string>;
+  /** Ids derived from what T3 Code stores. They count only for their own provider's records. */
+  readonly t3ProviderSessions?: ReadonlyMap<UsageRecord["provider"], ReadonlySet<string>>;
 }
 
 export function usageTimestampFilter(
@@ -144,6 +150,33 @@ export function usageTimestampFilter(
     }
     const day = toDay(timestampMs);
     return day !== null && day >= options.sinceDay && day <= options.untilDay;
+  };
+}
+
+/** The period a bucket for this time falls in, as `hourStart` or else `day`, clamped to the window. */
+export function usagePeriodOf(
+  options: Pick<
+    AggregateOptions,
+    "timeZone" | "sinceDay" | "untilDay" | "sinceTimeMs" | "untilTimeMs"
+  >,
+): (timestampMs: number) => string {
+  const { sinceTimeMs, untilTimeMs } = options;
+  if (sinceTimeMs !== undefined && untilTimeMs !== undefined) {
+    return (timestampMs) => {
+      const clamped = Math.min(Math.max(timestampMs, sinceTimeMs), untilTimeMs - 1);
+      return new Date(
+        sinceTimeMs + Math.floor((clamped - sinceTimeMs) / HOUR_MS) * HOUR_MS,
+      ).toISOString();
+    };
+  }
+  const toDay = makeDayFormatter(options.timeZone);
+  return (timestampMs) => {
+    const day = toDay(timestampMs) ?? options.sinceDay;
+    return day < options.sinceDay
+      ? options.sinceDay
+      : day > options.untilDay
+        ? options.untilDay
+        : day;
   };
 }
 
@@ -175,7 +208,10 @@ export function resolveModelAliases(
 }
 
 /** Matches original IDs, so an alias cannot pull excluded usage into a kept model. */
-function keepsUsageRecord(filter: UsageModelFilter | undefined, record: UsageRecord): boolean {
+export function keepsUsageRecord(
+  filter: UsageModelFilter | undefined,
+  record: Pick<UsageRecord, "provider" | "model">,
+): boolean {
   if (filter === undefined) return true;
   const model = record.model.trim();
   const matches = (selector: UsageModelSelector) =>
@@ -206,10 +242,18 @@ export function canonicalModelFilter(
   };
 }
 
+function folderOfRecord(
+  record: UsageRecord,
+  { folderOf }: Pick<AggregateOptions, "folderOf">,
+): string {
+  return record.cwd === undefined || folderOf === undefined ? "" : folderOf(record.cwd);
+}
+
 export interface PreAggregatedDayBucket {
   readonly day: UsageDay;
   readonly provider: UsageRecord["provider"];
   readonly model: string;
+  readonly folder: string;
   readonly totals: UsageTokenTotals;
   readonly costUsd: number;
   readonly cacheSavingsUsd: number;
@@ -233,7 +277,13 @@ export interface PreAggregatedFileRollup {
 
 export type PreAggregateOptions = Pick<
   AggregateOptions,
-  "timeZone" | "rates" | "priceOverrides" | "modelAliases" | "rateModel" | "modelFilter"
+  | "timeZone"
+  | "rates"
+  | "priceOverrides"
+  | "modelAliases"
+  | "rateModel"
+  | "modelFilter"
+  | "folderOf"
 >;
 
 /**
@@ -252,6 +302,7 @@ export function preAggregateFileRecords(
       readonly day: UsageDay;
       readonly provider: UsageRecord["provider"];
       readonly model: string;
+      readonly folder: string;
       readonly bucket: MutableBucket;
     }
   >();
@@ -275,20 +326,23 @@ export function preAggregateFileRecords(
           ? { ...rest, model: aliasedModel }
           : { ...rest, model: aliasedModel, rateModel };
     }
+    const folder = folderOfRecord(record, options);
     let entry = previous;
     if (
       entry === undefined ||
       entry.day !== day ||
       entry.provider !== record.provider ||
-      entry.model !== record.model
+      entry.model !== record.model ||
+      entry.folder !== folder
     ) {
-      const key = `${day}\u0000${record.provider}\u0000${record.model}`;
+      const key = `${day}\u0000${record.provider}\u0000${record.model}\u0000${folder}`;
       entry = buckets.get(key);
       if (entry === undefined) {
         entry = {
           day: day as UsageDay,
           provider: record.provider,
           model: record.model,
+          folder,
           bucket: {
             totals: { ...EMPTY_TOTALS },
             costUsd: 0,
@@ -315,11 +369,12 @@ export function preAggregateFileRecords(
     if (sessionId.length > 0) entry.bucket.sessions.add(sessionId);
   }
   const result: PreAggregatedDayBucket[] = [];
-  for (const { day, provider, model, bucket } of buckets.values()) {
+  for (const { day, provider, model, folder, bucket } of buckets.values()) {
     result.push({
       day,
       provider,
       model,
+      folder,
       totals: { ...bucket.totals },
       costUsd: bucket.costUsd,
       cacheSavingsUsd: bucket.cacheSavingsUsd,
@@ -487,6 +542,7 @@ export class UsageAggregator {
     readonly hourIndex: number;
     readonly provider: string;
     readonly model: string;
+    readonly folder: string;
     readonly source: string;
     readonly bucket: MutableBucket;
   } | null = null;
@@ -514,7 +570,7 @@ export class UsageAggregator {
       const held = this.#seen.get(record.dedupeKey);
       if (held !== undefined) {
         if (held.bucket !== null) {
-          held.ranByT3 ||= this.#ranByT3(sessionId);
+          held.ranByT3 ||= this.#ranByT3(record.provider, sessionId);
           held.record =
             record.provider === "grok"
               ? smallestGrokCopy(held.record, record)
@@ -524,13 +580,18 @@ export class UsageAggregator {
       }
     }
 
-    const bucket = this.#placeInWindow(record, sourcePath ?? "");
+    const bucket = this.#placeInWindow(record, sourcePath ?? "", sessionId);
     if (record.dedupeKey !== null) {
-      this.#seen.set(record.dedupeKey, { record, bucket, ranByT3: this.#ranByT3(sessionId) });
+      this.#seen.set(record.dedupeKey, {
+        record,
+        bucket,
+        ranByT3: this.#ranByT3(record.provider, sessionId),
+      });
     }
     if (bucket === null) return false;
     // Keyed usage is counted in finish(), once all its copies are merged.
-    if (record.dedupeKey === null) this.#accumulate(bucket, record, this.#ranByT3(sessionId));
+    if (record.dedupeKey === null)
+      this.#accumulate(bucket, record, this.#ranByT3(record.provider, sessionId));
     if (sessionId.length > 0) bucket.sessions.add(sessionId);
     return true;
   }
@@ -538,7 +599,7 @@ export class UsageAggregator {
   /** Another session has this same record. It adds no usage, but T3 Code may have run that one. */
   addCopy(dedupeKey: string, sessionId: string): void {
     const held = this.#seen.get(dedupeKey);
-    if (held !== undefined) held.ranByT3 ||= this.#ranByT3(sessionId);
+    if (held !== undefined) held.ranByT3 ||= this.#ranByT3(held.record.provider, sessionId);
   }
 
   addPreAggregated(entry: PreAggregatedDayBucket, sourcePath?: string): boolean {
@@ -549,7 +610,15 @@ export class UsageAggregator {
     ) {
       return false;
     }
-    const bucket = this.#bucketFor(entry.day, -1, entry.provider, entry.model, sourcePath ?? "");
+    const bucket = this.#bucketFor(
+      entry.day,
+      -1,
+      entry.provider,
+      entry.model,
+      // A file holds one session, or forks of one.
+      this.#sessionFolder(entry.folder, entry.sessionIds[0] ?? ""),
+      sourcePath ?? "",
+    );
     const totals = bucket.totals;
     totals.uncachedInputTokens += entry.totals.uncachedInputTokens;
     totals.cachedInputTokens += entry.totals.cachedInputTokens;
@@ -558,7 +627,7 @@ export class UsageAggregator {
     totals.reasoningTokens += entry.totals.reasoningTokens;
     bucket.costUsd += entry.costUsd;
     // A file holds one session, or forks of one.
-    if (entry.sessionIds.some((id) => this.#ranByT3(id))) {
+    if (entry.sessionIds.some((id) => this.#ranByT3(entry.provider, id))) {
       bucket.t3CostUsd += entry.costUsd;
     }
     if (entry.categoryCostUsd !== null) {
@@ -587,7 +656,11 @@ export class UsageAggregator {
     return true;
   }
 
-  #placeInWindow(record: UsageRecord, source: string): MutableBucket | null {
+  #sessionFolder(folder: string, sessionId: string): string {
+    return this.#options.sessionFolder?.(folder, sessionId) ?? folder;
+  }
+
+  #placeInWindow(record: UsageRecord, source: string, sessionId: string): MutableBucket | null {
     if (
       this.#hourlyWindow !== null &&
       (record.timestampMs < this.#hourlyWindow.sinceTimeMs ||
@@ -609,11 +682,22 @@ export class UsageAggregator {
       this.#hourlyWindow === null
         ? -1
         : Math.floor((record.timestampMs - this.#hourlyWindow.sinceTimeMs) / HOUR_MS);
-    return this.#bucketFor(day, hourIndex, record.provider, record.model, source);
+    return this.#bucketFor(
+      day,
+      hourIndex,
+      record.provider,
+      record.model,
+      this.#sessionFolder(folderOfRecord(record, this.#options), sessionId),
+      source,
+    );
   }
 
-  #ranByT3(sessionId: string): boolean {
-    return this.#options.t3Sessions?.has(sessionId) === true;
+  #ranByT3(provider: UsageRecord["provider"], sessionId: string): boolean {
+    const { t3Sessions, t3ProviderSessions } = this.#options;
+    return (
+      t3Sessions?.has(sessionId) === true ||
+      t3ProviderSessions?.get(provider)?.has(sessionId) === true
+    );
   }
 
   #accumulate(bucket: MutableBucket, record: UsageRecord, ranByT3: boolean): void {
@@ -640,6 +724,7 @@ export class UsageAggregator {
     hourIndex: number,
     provider: string,
     model: string,
+    folder: string,
     source: string,
   ): MutableBucket {
     const last = this.#lastBucket;
@@ -649,6 +734,7 @@ export class UsageAggregator {
       last.hourIndex === hourIndex &&
       last.provider === provider &&
       last.model === model &&
+      last.folder === folder &&
       last.source === source
     ) {
       return last.bucket;
@@ -656,7 +742,7 @@ export class UsageAggregator {
     const window = this.#hourlyWindow;
     const hourStart =
       window === null ? "" : new Date(window.sinceTimeMs + hourIndex * HOUR_MS).toISOString();
-    const key = `${day}\u0000${hourStart}\u0000${provider}\u0000${model}\u0000${source}`;
+    const key = `${day}\u0000${hourStart}\u0000${provider}\u0000${model}\u0000${folder}\u0000${source}`;
     let bucket = this.#buckets.get(key);
     if (bucket === undefined) {
       bucket = {
@@ -677,7 +763,7 @@ export class UsageAggregator {
       };
       this.#buckets.set(key, bucket);
     }
-    this.#lastBucket = { day, hourIndex, provider, model, source, bucket };
+    this.#lastBucket = { day, hourIndex, provider, model, folder, source, bucket };
     return bucket;
   }
 
@@ -691,7 +777,9 @@ export class UsageAggregator {
       const [day = "", hourStart = "", provider = ""] = key.split("\u0000", 3);
       const modelStart = day.length + hourStart.length + provider.length + 3;
       const sourceSeparator = key.lastIndexOf("\u0000");
-      const model = key.slice(modelStart, sourceSeparator);
+      const folderSeparator = key.lastIndexOf("\u0000", sourceSeparator - 1);
+      const model = key.slice(modelStart, folderSeparator);
+      const folder = key.slice(folderSeparator + 1, sourceSeparator);
       const sourcePath = key.slice(sourceSeparator + 1);
       const category = bucket.categoryCostUsd;
       const fastCostUsd = roundUsd(bucket.fastCostUsd);
@@ -704,6 +792,7 @@ export class UsageAggregator {
         provider: provider as UsageBucket["provider"],
         model,
         ...(sourcePath === "" ? {} : { sourcePath }),
+        ...(folder === "" ? {} : { folder }),
         totals: { ...bucket.totals },
         costUsd: bucket.costUsd,
         ...(t3CostUsd === 0 ? {} : { t3CostUsd }),
@@ -736,7 +825,8 @@ export class UsageAggregator {
         a.day.localeCompare(b.day) ||
         (a.hourStart ?? "").localeCompare(b.hourStart ?? "") ||
         a.provider.localeCompare(b.provider) ||
-        a.model.localeCompare(b.model),
+        a.model.localeCompare(b.model) ||
+        (a.folder ?? "").localeCompare(b.folder ?? ""),
     );
 
     return {

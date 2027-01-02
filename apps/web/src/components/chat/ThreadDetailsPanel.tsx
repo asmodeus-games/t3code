@@ -16,10 +16,13 @@ import { T } from "gt-react";
 import { useState, type ComponentProps, type ReactNode } from "react";
 import { ThreadDetailsCard } from "./ThreadDetailsCard";
 import { OpenInPicker } from "./OpenInPicker";
+import { ThreadDetailsMachines, ThreadDetailsViewSwitch } from "./ThreadDetailsMachines";
 import { ThreadDetailsMachineLoad } from "./ThreadDetailsMachineLoad";
 import { ThreadAutomationsPanel } from "./ThreadAutomationsPanel";
 import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
 import { ThreadRepositorySections } from "./ThreadRepositorySections";
+import { ThreadDetailsProviderLimits } from "./ThreadDetailsProviderLimits";
+import { ThreadDetailsTokens } from "./ThreadDetailsTokens";
 import { ThreadServersPanel } from "./ThreadServersPanel";
 import {
   ThreadDetailsContext,
@@ -93,7 +96,7 @@ interface ThreadDetailsPanelProps extends Pick<
   onStartFromOriginChange: (startFromOrigin: boolean) => void;
   onCheckoutPullRequestRequest?: (reference: string) => void;
   onComposerFocusRequest: () => void;
-  onOpenChanges?: () => void;
+  onOpenChanges?: (repositoryPath: string | null, scope: "branch" | "unstaged") => void;
   onRunProjectScript: (script: ProjectScript) => void;
   onAddProjectScript: ComponentProps<typeof ProjectScriptsControl>["onAddScript"];
   onUpdateProjectScript: ComponentProps<typeof ProjectScriptsControl>["onUpdateScript"];
@@ -112,6 +115,9 @@ const scratchWorkspaceRootAtomFamily = Atom.family((environmentId: EnvironmentId
 export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
   const visible = useClientSettings(resolveThreadDetailsVisibility);
   const order = useClientSettings(resolveThreadDetailsOrder);
+  const savedView = useClientSettings((settings) => settings.threadDetailsView);
+  // A draft still has its machine, checkout and branch to choose, and those rows are the project's.
+  const view = props.draftId ? "project" : savedView;
   const [menuPosition, setMenuPosition] = useState<{ x: number; y: number } | null>(null);
   const t3File = useT3ProjectFileState(
     props.environmentId,
@@ -179,7 +185,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
       threadRef={{ environmentId: props.environmentId, threadId: props.threadId }}
       anchor={props.anchor}
       handle={props.handle}
-      contentKey={`${order.join()}:${THREAD_DETAILS_ITEMS.filter((item) => visible[item.id])
+      contentKey={`${view}:${order.join()}:${THREAD_DETAILS_ITEMS.filter((item) => visible[item.id])
         .map((item) => item.id)
         .join()}:${showChanges}`}
       onContextMenu={(event) => {
@@ -203,22 +209,25 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
     >
       {(density) => {
         // Section flags follow the rows that will render, so no empty section steals the divider rule.
+        const showsProject = view === "project";
         const show = {
-          environment: visible.environment,
-          workspace: visible.workspace,
-          openIn: visible.openIn && props.showOpenInPicker,
-          scripts: visible.scripts && props.activeProjectScripts !== undefined,
-          branch: offersGit && folderIsRepo && visible.branch,
+          environment: showsProject && visible.environment,
+          workspace: showsProject && visible.workspace,
+          openIn: showsProject && visible.openIn && props.showOpenInPicker,
+          scripts: showsProject && visible.scripts && props.activeProjectScripts !== undefined,
+          branch: showsProject && offersGit && folderIsRepo && visible.branch,
           // Without a branch selector, linked pull requests and issues still need somewhere to show.
-          pullRequests: !(offersGit && folderIsRepo) && visible.branch,
+          pullRequests: showsProject && !(offersGit && folderIsRepo) && visible.branch,
           // A plain folder that tracks repositories is not asked to become one itself.
           git:
+            showsProject &&
             offersGit &&
             props.activeProjectName !== undefined &&
             (folderIsRepo || (!tracksFolders && taskFolder === null)) &&
             (visible.gitActions || (showChanges && folderIsRepo)),
           // Also for a project that tracks nothing: a thread can change a submodule.
-          repositories: offersGit && density !== "essential" && visible.repositories,
+          repositories:
+            showsProject && offersGit && density !== "essential" && visible.repositories,
         };
         const runContextProps = {
           layout: "panel",
@@ -316,9 +325,15 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
               reachesTracked={props.worktreePath === null ? tracksFolders : taskFolder !== null}
               onTaskFolderChange={taskFolderQuery.refresh}
               explainsEmpty={!folderIsRepo}
+              workspaceMutationId={props.workspaceMutationId}
+              onOpenChanges={showChanges ? props.onOpenChanges : undefined}
               showActions={visible.gitActions}
             />
           ) : null,
+          tokens:
+            !props.draftId && visible.tokens ? (
+              <ThreadDetailsTokens threadRef={activeThreadRef} />
+            ) : null,
           servers:
             density === "full" && !props.draftId && visible.servers ? (
               <ThreadServersPanel environmentId={props.environmentId} threadId={props.threadId} />
@@ -343,29 +358,49 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
             visible.tasks && props.taskList ? (
               <ThreadDetailsTasks plan={props.taskList} compact={density !== "full"} />
             ) : null,
-          usage: visible.usage ? (
-            <ThreadDetailsUsage
-              {...props.usage}
-              environmentId={props.environmentId}
-              cwd={props.gitCwd}
-            />
-          ) : null,
+          // The usage view lists every provider's limits below the blocks.
+          usage:
+            showsProject && visible.usage ? (
+              <ThreadDetailsUsage
+                {...props.usage}
+                environmentId={props.environmentId}
+                cwd={props.gitCwd}
+              />
+            ) : null,
           context:
             visible.context && props.usage.contextWindow ? (
               <ThreadDetailsContext usage={props.usage.contextWindow} />
             ) : null,
-          machineLoad: visible.machineLoad ? (
-            <ThreadDetailsMachineLoad environmentId={props.environmentId} />
-          ) : null,
+          machineLoad:
+            showsProject && visible.machineLoad ? (
+              // Keyed so one machine's last sample never shows for another.
+              <ThreadDetailsMachineLoad
+                key={props.environmentId}
+                environmentId={props.environmentId}
+              />
+            ) : null,
         };
         return (
           <>
-            <div className="group/details-items">
+            {props.draftId ? null : <ThreadDetailsViewSwitch view={view} />}
+            {showsProject ? null : <ThreadDetailsMachines environmentId={props.environmentId} />}
+            <div
+              className={cn(
+                "group/details-items",
+                !showsProject && "border-border/65 has-[[data-thread-details-block]>*]:border-t",
+              )}
+            >
               <ThreadDetailsBlocks order={order} blocks={blocks} />
 
               {/* Shown only when no section above has content, so an emptied card can be refilled.
                   `:not(:empty)` instead of `>*` makes WebKit restyle the page for each added icon. */}
-              <div className="p-2 group-has-[[data-thread-details-block]>*]/details-items:hidden">
+              <div
+                className={cn(
+                  "p-2",
+                  !showsProject && "hidden",
+                  "group-has-[[data-thread-details-block]>*]/details-items:hidden",
+                )}
+              >
                 <ThreadDetailsControl
                   size="xs"
                   variant="ghost"
@@ -383,6 +418,13 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                 </ThreadDetailsControl>
               </div>
             </div>
+            {showsProject ? null : (
+              <ThreadDetailsProviderLimits
+                environmentId={props.environmentId}
+                sources={props.usage.sources}
+                cwd={props.gitCwd}
+              />
+            )}
 
             <Menu
               open={menuPosition !== null}

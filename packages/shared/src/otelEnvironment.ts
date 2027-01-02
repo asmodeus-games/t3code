@@ -351,7 +351,8 @@ const isCiEnvironment = (env: Readonly<Record<string, string | undefined>>) =>
 /**
  * The tier a host runs at and what locks it. Precedence: managed policy, `DO_NOT_TRACK`,
  * `T3CODE_TELEMETRY_ENABLED=false`, `T3CODE_TELEMETRY_TIER`, `T3CODE_TELEMETRY_ENABLED=true`,
- * CI detection, then the saved choice. An opt-out always wins over an opt-in.
+ * CI detection, then off: this fork ignores the saved choice unless
+ * `T3CODE_TELEMETRY_SAVED_CHOICE=true`. An opt-out always wins over an opt-in.
  */
 export function resolveTelemetryStatus(input: {
   readonly env: Readonly<Record<string, string | undefined>>;
@@ -389,7 +390,12 @@ export function resolveTelemetryStatus(input: {
     );
   }
   if (isCiEnvironment(input.env)) return locked("off", "CI");
-  return { effectiveTier: configuredTier, configuredTier };
+  if (T3CODE_TRUE.includes(read("T3CODE_TELEMETRY_SAVED_CHOICE"))) {
+    return { effectiveTier: configuredTier, configuredTier };
+  }
+  // This fork reports nothing to the makers of T3 Code, whatever a device saved or syncs here.
+  // Only the variables above turn it on.
+  return locked("off", "T3CODE_TELEMETRY_TIER");
 }
 
 /** Relay traces follow the telemetry tier, and the OTel SDK kill switches also stop them. */

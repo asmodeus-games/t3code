@@ -10,6 +10,7 @@ import {
 import { T, useGT, useMessages } from "gt-react";
 import {
   BotIcon,
+  CoinsIcon,
   ChevronDownIcon,
   ClockIcon,
   FolderIcon,
@@ -58,6 +59,7 @@ import {
   seededPreviewRandom,
 } from "@t3tools/client-runtime/thread-row-preview-threads";
 
+import { isPressMove } from "~/lib/pressPointer";
 import { cn } from "~/lib/utils";
 import { localSidebarRowLayoutSetAt } from "../../hooks/useDefaultTheme";
 import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
@@ -78,6 +80,7 @@ import {
   resolveSidebarRowLayout,
   setSidebarRowLineKept,
   setSidebarRowTokenForm,
+  sidebarRowDropIndex,
   sidebarRowItemForms,
   storedSidebarRowLayout,
 } from "../sidebar/sidebarRowLayout";
@@ -655,7 +658,12 @@ function PreviewWidthHandle(props: {
   onReset: () => void;
 }) {
   const gt = useGT();
-  const dragRef = useRef<{ x: number; width: number } | null>(null);
+  const dragRef = useRef<{
+    pointerId: number;
+    pointerType: string;
+    x: number;
+    width: number;
+  } | null>(null);
   // The column cannot outgrow the preview box, so neither can the width it is given.
   const fit = (handle: HTMLElement, width: number) => {
     const box = handle.parentElement?.parentElement;
@@ -671,18 +679,22 @@ function PreviewWidthHandle(props: {
       tabIndex={0}
       className="absolute inset-y-0 -end-2 w-3 cursor-col-resize touch-none rounded-sm outline-none after:absolute after:inset-y-2 after:start-1/2 after:w-0.5 after:-translate-x-1/2 after:rounded-full after:bg-border hover:after:bg-primary/60 focus-visible:after:bg-primary"
       onPointerDown={(event) => {
+        if (event.button !== 0) return;
         event.currentTarget.setPointerCapture(event.pointerId);
-        dragRef.current = { x: event.clientX, width: props.width };
+        dragRef.current = {
+          pointerId: event.pointerId,
+          pointerType: event.pointerType,
+          x: event.clientX,
+          width: props.width,
+        };
       }}
       onPointerMove={(event) => {
         const drag = dragRef.current;
-        if (drag) fit(event.currentTarget, drag.width + (event.clientX - drag.x) * 2);
+        if (drag && isPressMove(drag, event))
+          fit(event.currentTarget, drag.width + (event.clientX - drag.x) * 2);
       }}
-      onPointerUp={() => {
-        dragRef.current = null;
-      }}
-      onPointerCancel={() => {
-        dragRef.current = null;
+      onLostPointerCapture={(event) => {
+        if (dragRef.current?.pointerId === event.pointerId) dragRef.current = null;
       }}
       onDoubleClick={props.onReset}
       onKeyDown={(event) => {
@@ -856,6 +868,7 @@ const ITEM_ICONS: Record<Exclude<SidebarRowItemId, "spacer">, typeof TypeIcon> =
   branch: GitBranchIcon,
   terminals: TerminalIcon,
   subagents: BotIcon,
+  tokens: CoinsIcon,
   pullRequest: PullRequestGlyph.pullRequest,
   issues: IssueGlyph.issue,
   agents: CpuIcon,
@@ -995,12 +1008,6 @@ function dropTargetAt(
   );
   if (!lane) return null;
   if (lane.line === "hidden" && tokenId === "title") return null;
-  const index = geometry.items.filter(
-    (item) =>
-      item.line === lane.line &&
-      item.key !== key &&
-      (item.rect.bottom < point.y ||
-        (item.rect.top <= point.y && item.rect.left + item.rect.width / 2 < point.x)),
-  ).length;
-  return { line: lane.line, index };
+  const chips = geometry.items.filter((item) => item.line === lane.line);
+  return { line: lane.line, index: sidebarRowDropIndex(chips, key, point) };
 }

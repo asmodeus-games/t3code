@@ -77,6 +77,10 @@ import { startPanelOpen, useRightPanelStore } from "~/rightPanelStore";
 import { effectiveShortcutsForCommand, shortcutLabelForCommand } from "~/keybindings";
 import { randomUUID } from "~/lib/utils";
 import { primaryServerKeybindingsAtom } from "~/state/server";
+import {
+  type ScreenshotMarkupCapture,
+  ScreenshotMarkupDialog,
+} from "../chat/ScreenshotMarkupDialog";
 import { PreviewAnnotationSpeech } from "./PreviewAnnotationSpeech";
 import { previewBridge } from "./previewBridge";
 import { subscribePreviewAction } from "./previewActionBus";
@@ -130,6 +134,7 @@ import {
   uploadTooLargeMessage,
 } from "@t3tools/client-runtime/state/attachments";
 import { observeResize } from "~/lib/observeResize";
+import { isEditableFocused } from "~/lib/editableFocus";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 
@@ -262,6 +267,7 @@ export function PreviewView({
   const isServerTab = snapshot?.runtime === "server" && !nativeServerTab;
   const serverOwnsRendering = snapshot?.runtime === "server";
   const serverSurfaceRef = useRef<ServerBrowserHandle | null>(null);
+  const [markupCapture, setMarkupCapture] = useState<ScreenshotMarkupCapture | null>(null);
   const serverSurfaceBoxRef = useRef<HTMLDivElement | null>(null);
   const [serverAspectRatio, setServerAspectRatio] = useState<number | null>(null);
   const [serverToolbarWidth, setServerToolbarWidth] = useState(0);
@@ -341,7 +347,7 @@ export function PreviewView({
   );
 
   /** Resolves to the profile of the tab that loaded the URL, or null when nothing opened. */
-  const navigateToResolvedUrl = async (resolvedUrl: string) => {
+  const navigateToResolvedUrl = async (resolvedUrl: string, keepEditableFocus = false) => {
     if (isServerTab && serverSurfaceRef.current) {
       if (serverInputDisabled) return null;
       serverSurfaceRef.current.navigate(resolvedUrl);
@@ -351,7 +357,9 @@ export function PreviewView({
     if (runtimeTabId && previewBridge) {
       await previewBridge.navigate(runtimeTabId, resolvedUrl);
       rememberPreviewUrl(threadRef, resolvedUrl);
-      focusPreviewPage(runtimeTabId);
+      // A clicked card unmounts and focus recovery lands in the address field, so there a
+      // focused field does not mean the user is typing.
+      if (!keepEditableFocus || !isEditableFocused()) focusPreviewPage(runtimeTabId);
       return activeProfileId;
     }
     const openPanel = startPanelOpen();
@@ -380,7 +388,7 @@ export function PreviewView({
   const handleSubmitUrl = async (next: string) => {
     try {
       const resolved = resolveAddressBarInput(next, resolveSearchUrlTemplate(getClientSettings()));
-      if (isHistoryProfile(await navigateToResolvedUrl(resolved))) {
+      if (isHistoryProfile(await navigateToResolvedUrl(resolved, true))) {
         recordVisitForThread(threadRef, resolved);
       }
     } catch (error) {
@@ -839,6 +847,38 @@ export function PreviewView({
     );
   };
 
+  // A streamed page has no guest to pick elements in, so its screenshot is marked up instead.
+  const handleMarkupServerTab = () => {
+    const canvas = serverSurfaceRef.current?.canvas();
+    const capturedUrl = url;
+    const capturedTitle = navStatus._tag === "Success" ? navStatus.title || null : null;
+    const fail = () =>
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Unable to capture screenshot`,
+          description: gt`Wait until the page is shown, then try again.`,
+        }),
+      );
+    if (!canvas) {
+      fail();
+      return;
+    }
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        fail();
+        return;
+      }
+      const file = new File([blob], `browser-${Date.now()}.png`, { type: "image/png" });
+      setMarkupCapture({
+        file,
+        src: URL.createObjectURL(file),
+        pageUrl: capturedUrl,
+        pageTitle: capturedTitle,
+      });
+    }, "image/png");
+  };
+
   const handlePickElement = () => {
     if (!previewBridge || !runtimeTabId) return;
     if (pickActiveRef.current) {
@@ -979,6 +1019,7 @@ export function PreviewView({
           return;
         case "focus-url":
           urlInputRef.current?.focus();
+          urlInputRef.current?.select();
           return;
         case "zoom-in":
           handleZoomIn();
@@ -1021,6 +1062,8 @@ export function PreviewView({
   const desktopSlotShown = Boolean(
     runtimeTabId && snapshot && !isServerTab && !showEmptyState && previewBridge,
   );
+  const pageUnavailable =
+    showEmptyState || isUnreachable || (!isServerTab && !desktopOverlay?.hasWebContents);
   const pageOverlays = (
     <>
       {runtimeTabId &&
@@ -1060,6 +1103,13 @@ export function PreviewView({
           keybindings={keybindings}
         />
       ) : null}
+      {markupCapture ? (
+        <ScreenshotMarkupDialog
+          threadRef={threadRef}
+          capture={markupCapture}
+          onClose={() => setMarkupCapture(null)}
+        />
+      ) : null}
       <PreviewChromeRow
         url={url}
         loading={loading || serverStreamPending}
@@ -1073,19 +1123,24 @@ export function PreviewView({
         onRefresh={handleRefresh}
         onStopLoading={handleStopLoading}
         onSubmit={(next) => void handleSubmitUrl(next)}
-        onOpenInBrowser={tabId ? handleOpenInBrowser : undefined}
+        onOpenInBrowser={tabId && url ? handleOpenInBrowser : undefined}
         onCapture={previewBridge && tabId && !isServerTab ? handleCapture : undefined}
-        captureDisabled={!desktopOverlay || isUnreachable}
+        captureDisabled={recordingRuntimeTabId === null && pageUnavailable}
         recording={recordingRuntimeTabId !== null}
         onPictureInPicture={
           tabId && (isServerTab || previewBridge) ? handlePictureInPicture : undefined
         }
-        pictureInPictureDisabled={
-          showEmptyState || isUnreachable || (!isServerTab && !desktopOverlay?.hasWebContents)
+        pictureInPictureDisabled={pageUnavailable}
+        onPickElement={
+          tabId && isServerTab && !showEmptyState
+            ? handleMarkupServerTab
+            : previewBridge && tabId && !isServerTab
+              ? handlePickElement
+              : undefined
         }
-        onPickElement={previewBridge && tabId && !isServerTab ? handlePickElement : undefined}
+        pickLabel={isServerTab ? gt`Mark up screenshot and add it to the chat` : undefined}
         pickActive={pickActive}
-        pickDisabled={!tabId || isUnreachable}
+        pickDisabled={!pickActive && pageUnavailable}
         pickDisabledReason={
           isUnreachable
             ? gt`Page didn't load. Pick is unavailable until the page renders`
@@ -1215,6 +1270,7 @@ export function PreviewView({
             configuredUrls={configuredUrls}
             recentEntries={recentHistoryEntries}
             onRemoveRecent={(url) => removeUrlForThread(threadRef, url)}
+            openDisabled={serverInputDisabled}
             onOpenUrl={(next) => void handleOpenServerUrl(next)}
           />
         ) : null}

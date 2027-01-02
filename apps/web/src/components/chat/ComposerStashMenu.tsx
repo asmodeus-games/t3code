@@ -1,9 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
+import { Link } from "@tanstack/react-router";
 import { composerModelMentionsToPlainText } from "@t3tools/client-runtime/composer-model-mentions";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 import { mSource, msg, T, useGT, useMessages, Var, plural, part } from "gt-react";
-import { BookmarkIcon, FileIcon, FileTextIcon } from "lucide-react";
+import { BookmarkIcon, FileIcon, FileTextIcon, MessageSquareIcon } from "lucide-react";
 import { memo, useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
 import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
@@ -15,6 +17,9 @@ import { isElementOfAnyWindow, useOwnerWindow } from "~/lib/ownerWindow";
 import { cn } from "~/lib/utils";
 import { markdownProseDirection, type TextDirection } from "~/textDirection";
 import { type PromptStashEntry } from "../../promptStashStore";
+import { useThreadShell } from "../../state/entities";
+import { buildThreadRouteParams } from "../../threadRoutes";
+import { Badge } from "../ui/badge";
 import { ComposerBanner } from "./ComposerBanner";
 import { modelMentionKey, modelMentionKeysAtom } from "./ModelMentionChip";
 
@@ -137,9 +142,55 @@ function stashAttachmentSummary(entry: PromptStashEntry, resolve: MessageResolve
       );
 }
 
+function StashOrigin({
+  origin,
+  currentThread,
+  onOpen,
+}: {
+  readonly origin: NonNullable<PromptStashEntry["origin"]>;
+  readonly currentThread: ScopedThreadRef | null;
+  readonly onOpen: () => void;
+}) {
+  const gt = useGT();
+  // An archived or offline thread is not listed, but its saved title still links to it.
+  const title = useThreadShell(origin)?.title ?? origin.title;
+  if (!title) return null;
+  const isCurrent =
+    currentThread?.threadId === origin.threadId &&
+    currentThread.environmentId === origin.environmentId;
+  const className = "max-w-24 min-w-0 shrink justify-start sm:max-w-44";
+  if (isCurrent) {
+    return (
+      <Badge variant="outline" className={className}>
+        <MessageSquareIcon aria-hidden />
+        <span className="truncate">{gt`This thread`}</span>
+      </Badge>
+    );
+  }
+  return (
+    <Badge
+      variant="outline"
+      className={cn(className, "z-10")}
+      render={
+        <Link
+          to="/$environmentId/$threadId"
+          params={buildThreadRouteParams(origin)}
+          aria-label={gt`Open the thread this was stashed in: ${{ title }}`}
+          title={title}
+          onClick={onOpen}
+        />
+      }
+    >
+      <MessageSquareIcon aria-hidden />
+      <span className="truncate">{title}</span>
+    </Badge>
+  );
+}
+
 /** Window capture gives the open menu priority over composer key handlers. */
 export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
   environmentId?: EnvironmentId | null;
+  currentThread?: ScopedThreadRef | null;
   entries: ReadonlyArray<PromptStashEntry>;
   stashShortcutLabel: string | null;
   composerFormRef: RefObject<HTMLFormElement | null>;
@@ -148,6 +199,7 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
   onClose: () => void;
 }) {
   const { entries, stashShortcutLabel, composerFormRef, onRestore, onDelete, onClose } = props;
+  const currentThread = props.currentThread ?? null;
   const modelKeys = useAtomValue(modelMentionKeysAtom(props.environmentId ?? ""));
   const view = useOwnerWindow();
   const gt = useGT();
@@ -171,6 +223,13 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
     }
     onClose();
   });
+
+  const handleDelete = (entry: PromptStashEntry) => {
+    const index = entries.findIndex(({ id }) => id === entry.id);
+    const neighbor = entries[index + 1] ?? entries[index - 1];
+    setHighlightedId(neighbor?.id ?? null);
+    onDelete(entry);
+  };
 
   const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.isComposing || event.keyCode === 229) return;
@@ -226,7 +285,7 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
       // Enter on a restore button follows the highlight, which can move without focus.
       if (
         drawer.contains(target) &&
-        target.closest("button[aria-label]:not([data-stash-restore])")
+        target.closest("a[href], button[aria-label]:not([data-stash-restore])")
       ) {
         return;
       }
@@ -249,7 +308,7 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
       event.stopPropagation();
       if (event.repeat) return;
       suppressHeldKey("Backspace", composerFormRef.current);
-      onDelete(highlightedEntry);
+      handleDelete(highlightedEntry);
     }
   });
 
@@ -285,7 +344,7 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
       view.document.removeEventListener("pointerdown", onPointerDown, true);
       view.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [view]);
+  }, [composerFormRef, view]);
 
   return (
     <ComposerBanner.Root
@@ -366,6 +425,13 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
                     </button>
                   </ComposerBanner.Content>
                   <ComposerBanner.Actions>
+                    {entry.origin ? (
+                      <StashOrigin
+                        origin={entry.origin}
+                        currentThread={currentThread}
+                        onOpen={onClose}
+                      />
+                    ) : null}
                     {entry.pendingImageCount ? (
                       <span className="shrink-0 text-muted-foreground">
                         {gt`${plural(
@@ -416,7 +482,7 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
                       className="z-10"
                       aria-label={gt`Delete stashed prompt`}
                       onPointerDown={(event) => event.preventDefault()}
-                      onClick={() => onDelete(entry)}
+                      onClick={() => handleDelete(entry)}
                     />
                   </ComposerBanner.Actions>
                 </ComposerBanner.Row>

@@ -3,6 +3,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import * as Schema from "effect/Schema";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { DeviceHostSummary, DeviceSummary } from "@t3tools/contracts/device";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useMessages, useGT } from "gt-react";
 import { useRef, useState } from "react";
 import {
@@ -10,6 +11,10 @@ import {
   DeviceScreenshotError,
 } from "@t3tools/client-runtime/device/screenshot";
 import { refreshDeviceHubAccess, useDeviceHubAccess } from "~/state/device";
+import {
+  type ScreenshotMarkupCapture,
+  ScreenshotMarkupDialog,
+} from "../chat/ScreenshotMarkupDialog";
 import { DeviceControlsRail } from "./DeviceControlsRail";
 import { DeviceStreamView } from "./DeviceStreamView";
 import { DeviceToolsPanel } from "./DeviceToolsPanel";
@@ -20,6 +25,7 @@ const isDeviceScreenshotError = Schema.is(DeviceScreenshotError);
 const DOWNLOAD_URL_LIFETIME_MS = 60_000;
 
 export function DeviceWorkspace(props: {
+  threadRef: ScopedThreadRef;
   environmentId: EnvironmentId;
   device: DeviceSummary;
   hostLabel: string;
@@ -34,6 +40,7 @@ export function DeviceWorkspace(props: {
   const gt = useGT();
   const [toolsOpen, setToolsOpen] = useState(false);
   const [axOverlay, setAxOverlay] = useState(false);
+  const [markupCapture, setMarkupCapture] = useState<ScreenshotMarkupCapture | null>(null);
   const [screenshotPending, setScreenshotPending] = useState(false);
   const [screenshotError, setScreenshotError] = useState<string | null>(null);
   // A capture always finishes, even if the panel hides or closes meanwhile; the user asked for it.
@@ -46,7 +53,7 @@ export function DeviceWorkspace(props: {
     access,
     visible: props.visible && runsHostCommands,
   });
-  const saveScreenshot = () => {
+  const takeScreenshot = (use: (image: File) => void) => {
     if (!access || capturing.current || !props.visible) return;
     capturing.current = true;
     setScreenshotPending(true);
@@ -56,17 +63,13 @@ export function DeviceWorkspace(props: {
       // Never aborted: see `capturing` above.
       new AbortController().signal,
     )
-      .then((image) => {
-        const url = URL.createObjectURL(image);
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = `${props.device.name.replace(/[^a-z0-9-]/gi, "-")}-${Date.now()}.png`;
-        document.body.append(link);
-        link.click();
-        link.remove();
-        // The browser reads the blob after the click returns.
-        window.setTimeout(() => URL.revokeObjectURL(url), DOWNLOAD_URL_LIFETIME_MS);
-      })
+      .then((image) =>
+        use(
+          new File([image], `${props.device.name.replace(/[^a-z0-9-]/gi, "-")}-${Date.now()}.png`, {
+            type: "image/png",
+          }),
+        ),
+      )
       .catch((cause: unknown) => {
         if (isDeviceScreenshotError(cause) && cause.status === 401)
           refreshDeviceHubAccess(props.environmentId);
@@ -79,8 +82,33 @@ export function DeviceWorkspace(props: {
         setScreenshotPending(false);
       });
   };
+  const downloadScreenshot = (image: File) => {
+    const url = URL.createObjectURL(image);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = image.name;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    // The browser reads the blob after the click returns.
+    window.setTimeout(() => URL.revokeObjectURL(url), DOWNLOAD_URL_LIFETIME_MS);
+  };
+  const markUpScreenshot = (file: File) =>
+    setMarkupCapture({
+      file,
+      src: URL.createObjectURL(file),
+      pageUrl: `device:${props.device.platform}/${props.device.id}`,
+      pageTitle: `${props.device.name} · ${props.device.version}`,
+    });
   return (
     <>
+      {markupCapture ? (
+        <ScreenshotMarkupDialog
+          threadRef={props.threadRef}
+          capture={markupCapture}
+          onClose={() => setMarkupCapture(null)}
+        />
+      ) : null}
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         {screenshotError || (controls.error && !toolsOpen) ? (
           <p role="alert" className="px-3 py-2 text-xs text-destructive">
@@ -107,7 +135,8 @@ export function DeviceWorkspace(props: {
                 view={view}
                 controls={controls}
                 screenshotPending={screenshotPending}
-                onScreenshot={() => void saveScreenshot()}
+                onScreenshot={() => void takeScreenshot(downloadScreenshot)}
+                onMarkUp={() => void takeScreenshot(markUpScreenshot)}
                 toolsOpen={toolsOpen}
                 onTools={() => setToolsOpen(!toolsOpen)}
                 onFloat={props.onFloat}

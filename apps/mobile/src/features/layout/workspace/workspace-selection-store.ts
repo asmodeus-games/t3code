@@ -1,5 +1,6 @@
 import type { NavigationState } from "@react-navigation/native";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Linking from "expo-linking";
 import { AppState, Dimensions, Platform } from "react-native";
 
@@ -18,10 +19,12 @@ import { rootStackState, type RootStackNavigation } from "../../../lib/root-stac
 import { workspaceRoutesOf } from "../workspace-overlay-routes";
 import type { WorkspaceSelections } from "../../../persistence/mobile-preferences";
 import { appAtomRegistry } from "../../../state/atom-registry";
+import { mobilePreferencesAtom } from "../../../state/preferences";
 import { environmentPresentations } from "../../../state/presentation";
 import { environmentShell } from "../../../state/shell";
 import { environmentThreadShells, startOpeningEnvironmentThread } from "../../../state/threads";
 import {
+  openThreadIn,
   rememberedSettingsPage,
   rememberedThreadReopens,
   threadHasPageOpened,
@@ -29,7 +32,7 @@ import {
   type WorkspaceSelectionCheck,
 } from "./workspace-tab-navigation";
 
-// Only iOS columns reopen a remembered page; Android always opens a tab on its list.
+// Only iOS columns reopen a page per tab; Android always opens a tab on its list.
 const REMEMBERS = Platform.OS === "ios";
 
 // Read synchronously when a tab opens, so it lives in memory and is saved when the app leaves
@@ -40,14 +43,28 @@ let hydration: Promise<void> | null = null;
 // The chat a tab switch or a cold start reopened by itself, until the user opens something.
 let reopened: WorkspaceSelections["threads"];
 let reopenings = 0;
+// The chat on screen, null on a list. A compact window starts on the one it was closed on.
+let openThread: NonNullable<WorkspaceSelections["threads"]> | null = null;
+let savedOpenThread: NonNullable<WorkspaceSelections["threads"]> | null = null;
 
 function save() {
+  saveOpenThread();
   const writing = selections;
   if (saved === writing) return;
   // Marked saved only once written, so a failed write is retried on the next background.
   void savePreferencesPatch({ workspaceSelections: writing })
     .then(() => {
       saved = writing;
+    })
+    .catch(() => undefined);
+}
+
+function saveOpenThread() {
+  const writing = openThread;
+  if (writing === savedOpenThread) return;
+  void savePreferencesPatch({ lastOpenThread: writing })
+    .then(() => {
+      savedOpenThread = writing;
     })
     .catch(() => undefined);
 }
@@ -75,9 +92,9 @@ function withoutRouteKeys(saved: WorkspaceSelections | undefined): WorkspaceSele
 
 /** Loads the saved selections once; pages visited before it resolves win over saved ones. */
 export function hydrateWorkspaceSelections() {
-  if (!REMEMBERS) return Promise.resolve();
   hydration ??= loadPreferences()
     .then((preferences) => {
+      savedOpenThread = preferences.lastOpenThread ?? null;
       selections = { ...withoutRouteKeys(preferences.workspaceSelections), ...selections };
       saved = selections;
       AppState.addEventListener("change", (status) => {
@@ -97,13 +114,15 @@ export function currentWorkspaceSelections() {
  * showing. The initial state, such as a cold start's reopened chat, reaches only `onReady`.
  */
 export function recordWorkspaceSelections(state: NavigationState | undefined) {
-  if (!REMEMBERS || !state) return;
+  if (!state) return;
   const routes = state.routes.slice(0, state.index + 1);
-  selections = workspaceSelectionsIn(routes, selections);
+  openThread = openThreadIn(routes, openThread);
+  if (REMEMBERS) selections = workspaceSelectionsIn(routes, selections);
   // Opening another chat, or anything from the reopened one, makes what is on screen the user's.
   if (
     reopened &&
-    (!sameThread(reopened, selections.threads) || threadHasPageOpened(routes, reopened))
+    (!sameThread(reopened, REMEMBERS ? selections.threads : (openThread ?? undefined)) ||
+      threadHasPageOpened(routes, reopened))
   ) {
     reopened = undefined;
   }
@@ -187,23 +206,53 @@ export function settingsLinkPage() {
   return REMEMBERS && workspaceHasColumns() ? rememberedSettingsPage(selections) : undefined;
 }
 
+function startsCompact(): boolean {
+  if (!REMEMBERS) return true;
+  const knownWidth = currentNativeLayoutMetrics()?.width ?? Dimensions.get("window").width;
+  return !(Platform.OS === "ios" && Platform.isPad) && knownWidth < 600;
+}
+
+/**
+ * Whether a cold start without a link is already known to open on the list. Until the saved
+ * preferences are read, the chat it was closed on may still be the one to open.
+ */
+export function launchOpensOnList(): boolean {
+  const preferences = appAtomRegistry.get(mobilePreferencesAtom);
+  return startsCompact() && AsyncResult.isSuccess(preferences) && !preferences.value.lastOpenThread;
+}
+
 /**
  * Where a cold start without a link opens. A window that starts with columns reopens the last
- * chat beside the list instead of an empty detail column; a compact window opens on the list.
- * It waits for the first layout metrics as long as the workspace itself does.
+ * chat beside the list instead of an empty detail column; a compact window opens on the chat it
+ * was closed on, or on the list when none was open.
  */
 export async function launchWorkspaceURL(): Promise<string | null> {
-  if (!REMEMBERS) return null;
   await hydrateWorkspaceSelections();
+  // Read before the wait below, during which the app may record the page it starts on.
+  const closedOn = savedOpenThread;
+  const beside = startsCompact() ? null : await launchThreadBesideList();
+  if (beside !== null) return beside;
+  if (!closedOn || !workspaceSelectionCheck.thread(closedOn)) return null;
+  startOpeningEnvironmentThread(
+    closedOn.environmentId as EnvironmentId,
+    closedOn.threadId as ThreadId,
+  );
+  return reopenedThreadURL(closedOn);
+}
+
+/** Waits for the first layout metrics as long as the workspace itself does. */
+async function launchThreadBesideList(): Promise<string | null> {
   const thread = selections.threads;
   if (!thread) return null;
-  const knownWidth = currentNativeLayoutMetrics()?.width ?? Dimensions.get("window").width;
-  if (!(Platform.OS === "ios" && Platform.isPad) && knownWidth < 600) return null;
   const metrics = firstNativeLayoutMetrics(NATIVE_METRICS_TIMEOUT_MS);
   // Read the chat's cached copy while the layout metrics are still on their way.
   startOpeningEnvironmentThread(thread.environmentId as EnvironmentId, thread.threadId as ThreadId);
   await metrics;
   if (!workspaceHasColumns() || !workspaceSelectionCheck.thread(thread)) return null;
+  return reopenedThreadURL(thread);
+}
+
+function reopenedThreadURL(thread: NonNullable<WorkspaceSelections["threads"]>) {
   markWorkspaceThreadReopened(thread);
   // createURL runs encodeURI over its path, which would encode each segment a second time.
   return `${Linking.createURL("/")}threads/${encodeURIComponent(thread.environmentId)}/${encodeURIComponent(thread.threadId)}`;

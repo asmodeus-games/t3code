@@ -12,8 +12,8 @@ import {
   CHATGPT_USAGE_URL,
   CHATGPT_WORKSPACE_ADMIN_REQUEST,
   CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
+  SOFT_USAGE_LIMIT_CODE,
 } from "@t3tools/shared/usageLimits";
-import * as Clipboard from "expo-clipboard";
 import { useMessages, T, useGT } from "gt-react-native";
 
 import { useState } from "react";
@@ -22,16 +22,19 @@ import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useDeadlinePassed, useNowAfter } from "../../lib/clock";
-import { notifyClipboardWriteStart } from "../../lib/clipboardWriteObserver";
+import { tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 
 export function UsageLimitRecoveryCard({
   thread,
   environmentId,
+  onContinue,
 }: {
   thread: EnvironmentThreadShell;
   environmentId: EnvironmentId;
+  /** Resumes the run now, which goes past a soft limit; null while it cannot resume. */
+  onContinue: (() => Promise<void>) | null;
 }) {
   const m = useMessages();
   const gt = useGT();
@@ -66,6 +69,7 @@ export function UsageLimitRecoveryCard({
   const code = thread.runtime?.lastErrorCode;
   // OpenAI's partner guidelines specify the ChatGPT notice and its action.
   const workspaceLimit = code === CHATGPT_WORKSPACE_USAGE_LIMIT_CODE;
+  const softLimit = code === SOFT_USAGE_LIMIT_CODE;
   const chatGptLimit = workspaceLimit || code === CHATGPT_USAGE_LIMIT_CODE;
   if (
     thread.runtime?.status !== "failed" ||
@@ -136,12 +140,11 @@ export function UsageLimitRecoveryCard({
           setError(null);
           setCopied(false);
           setActionPending(true);
-          notifyClipboardWriteStart();
-          void Clipboard.setStringAsync(CHATGPT_WORKSPACE_ADMIN_REQUEST)
-            .then(
-              () => setCopied(true),
-              () => setError(gt`Could not copy the request. Try again.`),
-            )
+          void tryCopyTextWithHaptic(CHATGPT_WORKSPACE_ADMIN_REQUEST, { target: "admin request" })
+            .then((didCopy) => {
+              if (didCopy) setCopied(true);
+              else setError(gt`Could not copy the request. Try again.`);
+            })
             .finally(() => setActionPending(false));
         },
       }
@@ -159,6 +162,14 @@ export function UsageLimitRecoveryCard({
             .finally(() => setActionPending(false));
         },
       };
+  const continueAnyway =
+    softLimit && onContinue !== null
+      ? () => {
+          setError(null);
+          setActionPending(true);
+          void onContinue().finally(() => setActionPending(false));
+        }
+      : null;
   return (
     <View
       accessibilityRole={chatGptLimit ? "alert" : undefined}
@@ -174,32 +185,42 @@ export function UsageLimitRecoveryCard({
           <Text className="text-sm font-t3-medium text-foreground">
             <T>ChatGPT usage limit reached</T>
           </Text>
+        ) : softLimit ? (
+          <Text className="text-sm font-t3-medium text-warning-foreground">
+            <T>Soft limit reached</T>
+          </Text>
         ) : null}
-        <Text
-          className={
-            chatGptLimit ? "text-sm text-foreground-muted" : "text-sm text-warning-foreground"
-          }
-        >
-          {workspaceLimit
-            ? copied
-              ? gt`Request copied. Send it to your workspace admin.`
-              : gt`You've reached your workspace's limit for using your ChatGPT plan in other apps. Copy a request to ask your workspace admin for increased usage limits.`
-            : chatGptLimit
-              ? (resetText ?? gt`Review your usage settings in ChatGPT.`)
-              : retryPending
-                ? gt`Usage limit reached. Waiting to retry.`
-                : resetDate !== null
-                  ? resumesUpcoming
-                    ? gt`Usage limit reached. Resumes ${{ date: resetDate }}.`
-                    : resetPassed
-                      ? gt`Usage limit reached. Reset ${{ date: resetDate }}.`
-                      : gt`Usage limit reached. Resets ${{ date: resetDate }}.`
-                  : gt`Usage limit reached. The provider did not report a reset time. Retry manually when your limit is available.`}
-        </Text>
+        {softLimit && resetText === null ? null : (
+          <Text
+            className={
+              chatGptLimit || softLimit
+                ? "text-sm text-foreground-muted"
+                : "text-sm text-warning-foreground"
+            }
+          >
+            {workspaceLimit
+              ? copied
+                ? gt`Request copied. Send it to your workspace admin.`
+                : gt`You've reached your workspace's limit for using your ChatGPT plan in other apps. Copy a request to ask your workspace admin for increased usage limits.`
+              : softLimit
+                ? resetText
+                : chatGptLimit
+                  ? (resetText ?? gt`Review your usage settings in ChatGPT.`)
+                  : retryPending
+                    ? gt`Usage limit reached. Waiting to retry.`
+                    : resetDate !== null
+                      ? resumesUpcoming
+                        ? gt`Usage limit reached. Resumes ${{ date: resetDate }}.`
+                        : resetPassed
+                          ? gt`Usage limit reached. Reset ${{ date: resetDate }}.`
+                          : gt`Usage limit reached. Resets ${{ date: resetDate }}.`
+                      : gt`Usage limit reached. The provider did not report a reset time. Retry manually when your limit is available.`}
+          </Text>
+        )}
         {workspaceLimit && isRetry && resumes && resetText !== null ? (
           <Text className="text-sm text-foreground-muted">{resetText}</Text>
         ) : null}
-        {chatGptLimit || canSchedule ? (
+        {chatGptLimit || canSchedule || continueAnyway !== null ? (
           // The margins cancel the 44pt touch height so the links sit 8pt under the text.
           <View className="-mb-3 -mt-2 flex-row flex-wrap gap-x-4">
             {chatGptLimit ? (
@@ -208,6 +229,13 @@ export function UsageLimitRecoveryCard({
                 role={action.role}
                 disabled={actionPending}
                 onPress={action.run}
+              />
+            ) : null}
+            {continueAnyway !== null ? (
+              <RecoveryAction
+                label={gt`Continue anyway`}
+                disabled={actionPending}
+                onPress={continueAnyway}
               />
             ) : null}
             {canSchedule ? (
@@ -261,7 +289,7 @@ function RecoveryAction(props: {
         className={
           props.disabled
             ? "text-sm font-t3-medium text-foreground-muted"
-            : "text-sm font-t3-medium text-primary"
+            : "text-sm font-t3-medium text-primary-text"
         }
       >
         {props.label}

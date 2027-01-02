@@ -1,4 +1,4 @@
-import { memo, useRef, useState, type ReactNode, type KeyboardEvent } from "react";
+import { memo, useRef, useState, type ReactNode, type KeyboardEvent, type Ref } from "react";
 import { flushSync } from "react-dom";
 import { useGT } from "gt-react";
 import {
@@ -13,6 +13,7 @@ import {
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
 import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
+import { useCloseOnBack } from "../ui/open-popups";
 import type { ExpandedImageItem, ExpandedImagePreview } from "./ExpandedImagePreview";
 import { resolveExternalWebLinkHost } from "./externalLinkContextMenu";
 import { useAssetUrlRefresh, useAssetUrlState } from "../../assets/assetUrls";
@@ -32,17 +33,20 @@ import {
   type EditedImage,
   ImageAnnotationOverlay,
   type ImageAnnotationStatus,
+  type ImageAnnotationTarget,
 } from "./ImageAnnotationOverlay";
 import { composerFloatingLayerProps } from "./composerEventScope";
 import { useAtomValue } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
-import { expandedImageKey } from "./ExpandedImagePreview";
+import { expandedImageKey, renewExpandedImageSrc } from "./ExpandedImagePreview";
 import { registerChatOverlay } from "./threadOverlayRetention";
 import { mediaReferenceFileName } from "@t3tools/client-runtime/media-reference";
 import { mediaMimeType, mediaMimeTypeFromExtension } from "@t3tools/shared/mediaPreview";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useOwnerWindow } from "../../lib/ownerWindow";
+import { drawableImageFile } from "../../lib/drawableImageFile";
+import { toastManager } from "../ui/toast";
 
 interface ExpandedImageDialogProps {
   preview: ExpandedImagePreview;
@@ -54,10 +58,12 @@ function AttachPreviewFileButton(props: {
   readonly source: MediaActionSource;
   readonly disabled: boolean;
   readonly onAttach: AttachPreviewFile;
+  readonly itemKey: number;
 }) {
   const gt = useGT();
   const { readAttachmentFile, canReadMedia } = useMediaActions(props.source);
-  const [attaching, setAttaching] = useState(false);
+  const [attachingKeys, setAttachingKeys] = useState<ReadonlySet<number>>(() => new Set());
+  const attaching = attachingKeys.has(props.itemKey);
   const disabled = props.disabled || !canReadMedia || attaching;
   const label = gt`Add to chat`;
   return (
@@ -69,8 +75,14 @@ function AttachPreviewFileButton(props: {
           aria-disabled={disabled}
           onClick={() => {
             if (disabled) return;
-            setAttaching(true);
-            void props.onAttach(readAttachmentFile).finally(() => setAttaching(false));
+            setAttachingKeys((current) => new Set(current).add(props.itemKey));
+            void props.onAttach(readAttachmentFile).finally(() => {
+              setAttachingKeys((current) => {
+                const next = new Set(current);
+                next.delete(props.itemKey);
+                return next;
+              });
+            });
           }}
           size="icon"
           variant="media-action"
@@ -79,6 +91,62 @@ function AttachPreviewFileButton(props: {
       label={label}
     >
       <MessageSquarePlusIcon aria-hidden="true" />
+    </SharedTooltipTrigger>
+  );
+}
+
+/** Draws on a sent image. The original stays; the marked copy goes into the message. */
+function DrawPreviewFileButton(props: {
+  readonly source: MediaActionSource;
+  readonly disabled: boolean;
+  readonly onAttach: AttachPreviewFile;
+  readonly onDraw: (target: ImageAnnotationTarget) => void;
+  readonly ref?: Ref<HTMLButtonElement>;
+}) {
+  const gt = useGT();
+  const { readAttachmentFile, canReadMedia } = useMediaActions(props.source);
+  const [loading, setLoading] = useState(false);
+  const disabled = props.disabled || !canReadMedia || loading;
+  const label = gt`Draw on image`;
+  const draw = async (button: HTMLButtonElement) => {
+    const file = await readAttachmentFile()
+      .then(drawableImageFile)
+      .catch(() => null);
+    // The viewer moved on to another image, or closed.
+    if (!button.isConnected) return;
+    setLoading(false);
+    if (!file) {
+      toastManager.add({ type: "error", title: gt`This image cannot be drawn on.` });
+      return;
+    }
+    props.onDraw({
+      file,
+      name: file.name,
+      mimeType: file.type,
+      save: async (drawn) =>
+        (await props.onAttach(() => Promise.resolve(drawn))) ? { src: "", file: drawn } : null,
+    });
+  };
+  return (
+    <SharedTooltipTrigger
+      render={
+        <Button
+          ref={props.ref}
+          type="button"
+          aria-label={label}
+          aria-disabled={disabled}
+          onClick={(event) => {
+            if (disabled) return;
+            setLoading(true);
+            void draw(event.currentTarget);
+          }}
+          size="icon"
+          variant="media-action"
+        />
+      }
+      label={label}
+    >
+      <PencilIcon aria-hidden="true" />
     </SharedTooltipTrigger>
   );
 }
@@ -141,12 +209,15 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
   const zoomableImageRef = useRef<ZoomableImageHandle>(null);
   // Drawing happens in place over the current image, so the preview around it never moves.
   const [editing, setEditing] = useState(false);
+  // Set while drawing on a sent image, whose marked copy goes into the message.
+  const [copyTarget, setCopyTarget] = useState<ImageAnnotationTarget | null>(null);
   const [editStatus, setEditStatus] = useState<ImageAnnotationStatus>({
     dirty: false,
     saving: false,
   });
   // A saved edit replaces the draft's bytes; show them here without reopening the preview.
   const [editedImages, setEditedImages] = useState<Readonly<Record<number, EditedImage>>>({});
+  const [renewedSrcs, setRenewedSrcs] = useState<Readonly<Record<number, string>>>({});
   const editButtonRef = useRef<HTMLButtonElement>(null);
   const ownerWindow = useOwnerWindow();
   const [returnFocus] = useState(() => {
@@ -167,7 +238,12 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
   const imageCount = preview.images.length;
   const index =
     imageCount > 0 ? (((preview.index + imageOffset) % imageCount) + imageCount) % imageCount : 0;
-  const previewItem = preview.images[index];
+  const originalItem = preview.images[index];
+  const renewedSrc = renewedSrcs[index];
+  const previewItem =
+    originalItem && renewedSrc ? { ...originalItem, src: renewedSrc } : originalItem;
+  const asset = previewItem?.actionsSource?.asset;
+  const refreshAssetUrl = useAssetUrlRefresh(asset?.environmentId ?? null, asset?.resource ?? null);
   const editedImage = editedImages[index];
   const item =
     previewItem && editedImage
@@ -204,10 +280,25 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
       }
     : source;
 
+  const onImageError = async (failedSrc: string) => {
+    setEditing(false);
+    setEditStatus({ dirty: false, saving: false });
+    // A gallery signs every image when it opens, so one reached later may have expired.
+    if (originalItem && !editedImage && !renewedSrc) {
+      const src = await renewExpandedImageSrc(originalItem, refreshAssetUrl);
+      if (src) {
+        setRenewedSrcs((current) => ({ ...current, [index]: src }));
+        return;
+      }
+    }
+    setFailedImageSrc(failedSrc);
+  };
+
   const exitEdit = () => {
     // Commit the exit before focusing so the hidden header and its draw button show again.
     flushSync(() => {
       setEditing(false);
+      setCopyTarget(null);
       setEditStatus({ dirty: false, saving: false });
     });
     editButtonRef.current?.focus({ preventScroll: true });
@@ -215,6 +306,10 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
   const cancelEdit = () => {
     if (!editStatus.saving) exitEdit();
   };
+  // Drawing is a layer of its own: Back leaves it first, then closes the preview.
+  useCloseOnBack(editing && !editStatus.saving, exitEdit);
+  // A save cannot be cancelled. Its own watcher takes that Back, so drawing watches again if it fails.
+  useCloseOnBack(editStatus.saving, () => {});
 
   const navigateImage = (direction: -1 | 1) => {
     if (editing) {
@@ -227,7 +322,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.defaultPrevented || isContextMenuOpen() || event.target instanceof HTMLVideoElement)
       return;
-    if (!editing && zoomableImageRef.current?.pan(event.key)) {
+    if (zoomableImageRef.current?.pan(event.key)) {
       event.preventDefault();
       event.stopPropagation();
       return;
@@ -247,7 +342,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
 
   if (!item) return null;
   const isVideo = item.type === "video";
-  const editTarget = editing && !isVideo ? item.edit : undefined;
+  const editTarget = editing && !isVideo ? (copyTarget ?? item.edit) : undefined;
   const imageUnavailable = item.src === null || failedImageSrc === item.src;
   const openOriginalLink =
     item.originalUrl && resolveExternalWebLinkHost(item.originalUrl) !== null ? (
@@ -275,7 +370,11 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
         // While drawing, Escape cancels the drawing and nothing else closes the preview.
         if (editing) {
           eventDetails.cancel();
-          if (eventDetails.reason === "escape-key") cancelEdit();
+          if (eventDetails.reason === "escape-key") {
+            // Base UI skips preventDefault on a cancelled close. Chromium would also fire the preview's CloseWatcher.
+            eventDetails.event.preventDefault();
+            cancelEdit();
+          }
           return;
         }
         close();
@@ -378,11 +477,25 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
               {onAttachFile ? (
                 <AttachPreviewFileButton
                   source={actionsSource}
+                  itemKey={index}
                   disabled={
                     (item.src === null && actionsSource.asset === undefined) ||
                     (!isVideo && failedImageSrc === item.src)
                   }
                   onAttach={onAttachFile}
+                />
+              ) : null}
+              {!item.edit && !isVideo && onAttachFile ? (
+                <DrawPreviewFileButton
+                  key={index}
+                  ref={editButtonRef}
+                  source={actionsSource}
+                  disabled={showingAccessibilityDetails || imageUnavailable}
+                  onAttach={onAttachFile}
+                  onDraw={(target) => {
+                    setCopyTarget(target);
+                    setEditing(true);
+                  }}
                 />
               ) : null}
               {item.edit && !isVideo ? (
@@ -392,7 +505,10 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
                       ref={editButtonRef}
                       aria-label={gt`Draw on image`}
                       disabled={showingAccessibilityDetails || imageUnavailable}
-                      onClick={() => setEditing(true)}
+                      onClick={() => {
+                        zoomableImageRef.current?.rememberPan();
+                        setEditing(true);
+                      }}
                       size="icon"
                       variant="media-action"
                     />
@@ -439,16 +555,21 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
                 name={item.name}
                 mimeType={itemMimeType(item)}
                 onError={() => {
-                  setFailedImageSrc(item.src);
-                  setEditing(false);
-                  setEditStatus({ dirty: false, saving: false });
+                  setCopyTarget(null);
+                  if (item.src !== null) void onImageError(item.src);
                 }}
                 overlay={
                   editTarget ? (
                     <ImageAnnotationOverlay
                       target={editTarget}
                       onStatusChange={setEditStatus}
+                      doneLabel={copyTarget ? gt`Add to chat` : undefined}
                       onSaved={(edited) => {
+                        // The message box behind the viewer now holds the marked copy.
+                        if (copyTarget) {
+                          close();
+                          return;
+                        }
                         setEditedImages((current) => ({ ...current, [index]: edited }));
                         exitEdit();
                       }}
