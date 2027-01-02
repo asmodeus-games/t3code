@@ -18,12 +18,13 @@ import {
 } from "@t3tools/contracts/server";
 import {
   type ServerSettings,
+  type UsageReserves,
   resolveProjectProviderInstanceEnabled,
 } from "@t3tools/contracts/settings";
 
 import * as DateTime from "effect/DateTime";
 
-import { isLocalLoopbackHost, isWildcardHost } from "./hostClassification.ts";
+import { isMachineLocalUrlHost } from "./hostClassification.ts";
 
 const MINUTE = 60_000;
 
@@ -151,6 +152,43 @@ export function exhaustedUsageWindow(
     default:
       return exhausted[0];
   }
+}
+
+/** The failure code of a turn that the user's own reserve stopped, not the provider. */
+export const SOFT_USAGE_LIMIT_CODE = "soft_usage_limit";
+
+/**
+ * The 5-hour or weekly window of which no more than the user's reserve is left, as percentages.
+ * Of several, the one that resets last, because the turn has to wait for all of them.
+ */
+export function reservedUsageWindow(
+  provider: ServerProvider | undefined,
+  reserves: UsageReserves,
+  now: number,
+  model: string,
+): ServerProviderUsageWindow | undefined {
+  if (!provider?.usageLimits) return undefined;
+  const usageLimits = provider.usageLimits;
+  return usageLimits.windows
+    .filter((window) => {
+      const reserve =
+        window.kind === "session"
+          ? reserves.session
+          : window.kind === "weekly"
+            ? reserves.weekly
+            : 0;
+      if (reserve <= 0 || 100 - window.usedPercent > reserve) return false;
+      // Asked one by one as if used up, so each provider's rules for models apply.
+      const usedUp = { ...window, usedPercent: 100, overageAllowed: false };
+      return (
+        exhaustedUsageWindow(
+          { ...provider, usageLimits: { ...usageLimits, windows: [usedUp] } },
+          now,
+          model,
+        ) !== undefined
+      );
+    })
+    .sort((a, b) => (Date.parse(b.resetsAt ?? "") || 0) - (Date.parse(a.resetsAt ?? "") || 0))[0];
 }
 
 export function resolveNewThreadModelSelection(input: {
@@ -371,13 +409,9 @@ function hubIdentity(environmentId: EnvironmentId, source: UsageLimitSourceSnaps
   // The server supplies canonical endpoints; native URL polyfills can misparse IPv6 hosts.
   const endpoint = source.endpoint;
   const host = endpoint?.match(/^https?:\/\/(\[[\da-f:.]+\]|[^:/?#@]+)(?::\d+)?(?:\/|$)/)?.[1];
-  const local =
-    !host ||
-    isLocalLoopbackHost(host) ||
-    isWildcardHost(host) ||
-    // Each machine resolves these to itself too; shared host classification leaves them out.
-    /\.localhost\.*$|^\[::ffff:(?:127\.|7f[\da-f]{2}:)/i.test(host);
-  return endpoint && !local ? endpoint : `${environmentId}:${source.id}`;
+  return endpoint && host && !isMachineLocalUrlHost(host)
+    ? endpoint
+    : `${environmentId}:${source.id}`;
 }
 
 export interface LimitAccount {
@@ -701,6 +735,37 @@ function antigravityWindowGroup(window: Pick<ServerProviderUsageWindow, "id" | "
   return { rank: 2, key };
 }
 
+/** `agy` reports dust such as 0.0003% without a reset time on windows that have not started. */
+function hasStarted(window: ServerProviderUsageWindow): boolean {
+  return remainingPercent(window) < 100 || (window.usedPercent > 0 && resetMillis(window) !== null);
+}
+
+/**
+ * The windows a Limits page lists. Antigravity's Claude and GPT quotas wait behind "Other models"
+ * while none of them has started and the account pool has Gemini quotas to show instead.
+ */
+export function limitPageWindows(pool: LimitPool, showOtherModels: boolean) {
+  const windows = displayLimitWindows(pool);
+  const groups = new Map(windows.map((window) => [window, antigravityWindowGroup(window)]));
+  if (pool.driver !== "antigravity" || ![...groups.values()].some(({ rank }) => rank === 0)) {
+    return { windows, hasOtherModels: false };
+  }
+  // One used window keeps its whole family: a fresh 5-hour quota still depends on the weekly one.
+  const usedKeys = new Set(
+    windows
+      .filter(({ members }) => members.some(({ window }) => hasStarted(window)))
+      .map((window) => groups.get(window)?.key),
+  );
+  const visible = windows.filter((window) => {
+    const group = groups.get(window);
+    return group?.rank !== 1 || usedKeys.has(group.key);
+  });
+  return {
+    windows: showOtherModels ? windows : visible,
+    hasOtherModels: visible.length < windows.length,
+  };
+}
+
 function compareUsageWindows(
   driver: ServerProvider["driver"] | undefined,
   left: Pick<ServerProviderUsageWindow, "id" | "kind" | "label">,
@@ -974,6 +1039,7 @@ export function collectLimitNotices(
     const environmentLabel = presentation.entry.target.label;
     for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
       const limits = provider.usageLimits;
+      if (limits?.usageAccessDenied) continue;
       // A bare unsupported means the account has no limits; an external usage link shows its message.
       if (
         limits?.unavailable?.reason === "unsupported" &&
@@ -1172,6 +1238,7 @@ export function hubRoutes(
   sources: UsageLimitSourceSnapshots,
   driver: ServerProvider["driver"],
   model: string | null,
+  options?: { readonly requireListedModel?: boolean },
 ): (account: UsageLimitSourceAccount) => boolean {
   // Claude Code's 1M-context suffix is not part of the model id a hub routes.
   const full = model?.replace(/\[1m\]$/i, "");
@@ -1182,6 +1249,7 @@ export function hubRoutes(
   const slug = lists(base) ? base : full;
   const listed = (account: UsageLimitSourceAccount) =>
     slug !== undefined && account.models?.includes(slug) === true;
+  if (options?.requireListedModel) return listed;
   const serving = new Set(
     sources.flatMap((source) => source.accounts.filter(listed).map((account) => account.driver)),
   );

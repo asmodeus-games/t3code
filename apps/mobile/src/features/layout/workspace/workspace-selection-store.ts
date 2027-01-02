@@ -1,5 +1,6 @@
 import type { NavigationState } from "@react-navigation/native";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Linking from "expo-linking";
 import { AppState, Dimensions, Platform } from "react-native";
 
@@ -18,6 +19,7 @@ import { rootStackState, type RootStackNavigation } from "../../../lib/root-stac
 import { workspaceRoutesOf } from "../workspace-overlay-routes";
 import type { WorkspaceSelections } from "../../../persistence/mobile-preferences";
 import { appAtomRegistry } from "../../../state/atom-registry";
+import { mobilePreferencesAtom } from "../../../state/preferences";
 import { environmentPresentations } from "../../../state/presentation";
 import { environmentShell } from "../../../state/shell";
 import { environmentThreadShells, startOpeningEnvironmentThread } from "../../../state/threads";
@@ -204,6 +206,21 @@ export function settingsLinkPage() {
   return REMEMBERS && workspaceHasColumns() ? rememberedSettingsPage(selections) : undefined;
 }
 
+function startsCompact(): boolean {
+  if (!REMEMBERS) return true;
+  const knownWidth = currentNativeLayoutMetrics()?.width ?? Dimensions.get("window").width;
+  return !(Platform.OS === "ios" && Platform.isPad) && knownWidth < 600;
+}
+
+/**
+ * Whether a cold start without a link is already known to open on the list. Until the saved
+ * preferences are read, the chat it was closed on may still be the one to open.
+ */
+export function launchOpensOnList(): boolean {
+  const preferences = appAtomRegistry.get(mobilePreferencesAtom);
+  return startsCompact() && AsyncResult.isSuccess(preferences) && !preferences.value.lastOpenThread;
+}
+
 /**
  * Where a cold start without a link opens. A window that starts with columns reopens the last
  * chat beside the list instead of an empty detail column; a compact window opens on the chat it
@@ -213,7 +230,7 @@ export async function launchWorkspaceURL(): Promise<string | null> {
   await hydrateWorkspaceSelections();
   // Read before the wait below, during which the app may record the page it starts on.
   const closedOn = savedOpenThread;
-  const beside = REMEMBERS ? await launchThreadBesideList() : null;
+  const beside = startsCompact() ? null : await launchThreadBesideList();
   if (beside !== null) return beside;
   if (!closedOn || !workspaceSelectionCheck.thread(closedOn)) return null;
   startOpeningEnvironmentThread(
@@ -227,8 +244,6 @@ export async function launchWorkspaceURL(): Promise<string | null> {
 async function launchThreadBesideList(): Promise<string | null> {
   const thread = selections.threads;
   if (!thread) return null;
-  const knownWidth = currentNativeLayoutMetrics()?.width ?? Dimensions.get("window").width;
-  if (!(Platform.OS === "ios" && Platform.isPad) && knownWidth < 600) return null;
   const metrics = firstNativeLayoutMetrics(NATIVE_METRICS_TIMEOUT_MS);
   // Read the chat's cached copy while the layout metrics are still on their way.
   startOpeningEnvironmentThread(thread.environmentId as EnvironmentId, thread.threadId as ThreadId);

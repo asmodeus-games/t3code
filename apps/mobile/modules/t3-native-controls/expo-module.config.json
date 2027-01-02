@@ -17,7 +17,8 @@
       "expo.modules.t3nativecontrols.T3SecretInputModule",
       "expo.modules.t3nativecontrols.T3StoreUpdateModule",
       "expo.modules.t3nativecontrols.T3SelfUpdateModule",
-      "expo.modules.t3nativecontrols.T3ImageDrawingModule"
+      "expo.modules.t3nativecontrols.T3ImageDrawingModule",
+      "expo.modules.t3nativecontrols.T3BackgroundDownloadsModule"
     ]
   }
 }

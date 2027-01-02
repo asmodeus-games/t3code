@@ -1,5 +1,6 @@
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProviderUsageWindow } from "@t3tools/contracts/providerUsageLimits";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
@@ -15,9 +16,11 @@ import {
   collectHttpQuotaSources,
   collectLimitAccounts,
   collectLimitPools,
+  limitPageWindows,
   elapsedShare,
   exhaustedUsageWindow,
   paceOf,
+  reservedUsageWindow,
   paceRemainingPercent,
   usageLimitDisplayPercent,
   resolveNewThreadModelSelection,
@@ -154,18 +157,14 @@ describe("new thread model fallback", () => {
       ),
     ).toBeUndefined();
   });
-  it.each([undefined])("treats an unknown reset as exhausted: %s", (resetsAt) => {
+  it("treats an unknown reset as exhausted", () => {
+    const exhausted = { ...window, usedPercent: 100, resetsAt: undefined };
     expect(
       exhaustedUsageWindow(
-        provider({
-          usageLimits: {
-            checkedAt: limited.checkedAt,
-            windows: [{ ...window, usedPercent: 100, resetsAt }],
-          },
-        }),
+        provider({ usageLimits: { checkedAt: limited.checkedAt, windows: [exhausted] } }),
         now,
       ),
-    ).toBeDefined();
+    ).toEqual(exhausted);
   });
   it.each([
     ["cursor", ["autoPercentUsed"], "claude-opus-5-5", false, undefined, undefined],
@@ -227,6 +226,50 @@ describe("new thread model fallback", () => {
       ).toEqual(usesFallback ? fallback : defaultSelection);
     },
   );
+});
+
+describe("soft limits", () => {
+  const weekly = {
+    ...window,
+    id: "seven_day",
+    kind: "weekly",
+    label: "Weekly",
+    resetsAt: "2026-09-07T12:00:00.000Z",
+  } as const;
+  const claude = (...windows: ReadonlyArray<ServerProviderUsageWindow>) =>
+    provider({
+      driver: ProviderDriverKind.make("claudeAgent"),
+      usageLimits: { checkedAt: "2026-09-03T11:00:00.000Z", windows },
+    });
+  const reached = (
+    limits: ServerProvider,
+    session: number,
+    weekly: number,
+    model = "claude-opus",
+  ) => reservedUsageWindow(limits, { session, weekly }, now, model)?.id;
+
+  it("stops when no more than the reserve is left, and never at 0", () => {
+    const at = (usedPercent: number) => claude(window, { ...weekly, usedPercent });
+    expect(reached(at(89), 10, 10)).toBeUndefined();
+    expect(reached(at(90), 10, 10)).toBe("seven_day");
+    expect(reached(at(95), 10, 0)).toBeUndefined();
+  });
+
+  it("waits for the later reset when both are reached", () => {
+    const both = claude({ ...window, usedPercent: 95 }, { ...weekly, usedPercent: 95 });
+    expect(reached(both, 10, 10)).toBe("seven_day");
+  });
+
+  it("ignores a window that has reset, another model's window, and monthly windows", () => {
+    const used = { ...weekly, usedPercent: 95 };
+    expect(
+      reached(claude({ ...used, resetsAt: "2026-09-03T11:59:00.000Z" }), 10, 10),
+    ).toBeUndefined();
+    const fable = claude({ ...used, id: "seven_day_fable" });
+    expect(reached(fable, 10, 10)).toBeUndefined();
+    expect(reached(fable, 10, 10, "claude-fable-5-1")).toBe("seven_day_fable");
+    expect(reached(claude({ ...used, kind: "monthly" }), 10, 10)).toBeUndefined();
+  });
 });
 
 describe("pace", () => {
@@ -1142,6 +1185,42 @@ describe("pooled account columns", () => {
       `${secondId}-5h`,
       `${secondId}-weekly`,
     ]);
+  });
+
+  it("hides Antigravity's other models only while untouched beside Gemini", () => {
+    const shown = (
+      gemini: readonly number[],
+      other: readonly number[],
+      showOther = false,
+      reset: { readonly resetsAt?: string } = {},
+    ) => {
+      const windows = [
+        ...gemini.map((usedPercent, index) => ({ id: `gemini-${index}`, usedPercent })),
+        ...other.map((usedPercent, index) => ({ id: `3p-${index}`, usedPercent, ...reset })),
+      ].map((entry) => ({ ...entry, kind: "weekly" as const, label: "Quota" }));
+      const agy = provider({
+        driver: ProviderDriverKind.make("antigravity"),
+        instanceId: ProviderInstanceId.make("antigravity"),
+        usageLimits: { checkedAt: "2026-09-03T11:00:00.000Z", windows },
+      });
+      const report = new Map([
+        [
+          EnvironmentId.make("env-a"),
+          { entry: { target: { label: "A" } }, serverConfig: { providers: [agy] } },
+        ],
+      ]);
+      const [pool] = collectLimitPools(collectLimitAccounts(report), now);
+      const page = limitPageWindows(pool!, showOther);
+      return [page.windows.length, page.hasOtherModels];
+    };
+    // agy reports float dust such as 0.0003% on quotas nobody has touched.
+    expect(shown([40, 10], [0, 0.0003])).toEqual([2, true]);
+    expect(shown([40, 10], [0, 0.0003], true)).toEqual([4, true]);
+    expect(shown([40, 10], [0, 12])).toEqual([4, false]);
+    // A weekly window that rounds to 100% left has still started once it has a reset time.
+    const started = { resetsAt: "2026-09-08T11:00:00.000Z" };
+    expect(shown([40, 10], [0, 0.2], false, started)).toEqual([4, false]);
+    expect(shown([], [0, 0])).toEqual([2, false]);
   });
 });
 

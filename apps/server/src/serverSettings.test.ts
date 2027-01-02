@@ -317,6 +317,24 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect("saves one soft usage limit while the other keeps its default", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      for (const usageReserves of [
+        { session: 0, weekly: 10 },
+        { session: 10, weekly: 0 },
+      ]) {
+        yield* service.updateSettings({ usageReserves });
+        const saved = yield* decodeServerSettingsJson(
+          yield* fs.readFileString(config.settingsPath),
+        );
+        assert.deepEqual(saved.usageReserves, usageReserves);
+      }
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect("saves through a symlinked settings file without replacing the link", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;
@@ -2209,6 +2227,53 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         ),
       ),
     );
+
+    it.effect("runs only locked cleanup rules when settings.json is unreadable", () =>
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.writeFileString(config.settingsPath, '{"storageCleanup": {');
+
+        const settings = yield* service.getSettings;
+        assert.isNull(settings.worktreeCleanup);
+        assert.deepEqual(settings.storageCleanup, {
+          worktreeKeepWhen: "any-local-files",
+          worktreeAfterDays: null,
+          worktreeSettledAfterDays: null,
+          worktreeOnMerge: false,
+          worktreeOnDelete: false,
+          worktreeUnchanged: false,
+          browserArtifactsAfterDays: null,
+          logsAfterDays: 30,
+        });
+      }).pipe(
+        Effect.provide(
+          layerServerSettings({
+            schemaVersion: 1,
+            organization: "Example Corp",
+            settings: {
+              worktreeCleanup: {
+                value: {
+                  mode: "custom",
+                  rules: {
+                    worktreeAfterDays: 7,
+                    worktreeOnMerge: true,
+                    worktreeOnDelete: true,
+                    worktreeUnchanged: true,
+                  },
+                },
+                locked: false,
+              },
+              "storageCleanup.worktreeAfterDays": { value: 7, locked: false },
+              "storageCleanup.worktreeOnMerge": { value: true, locked: false },
+              "storageCleanup.browserArtifactsAfterDays": { value: 7, locked: false },
+              "storageCleanup.logsAfterDays": { value: 30, locked: true },
+            },
+          }),
+        ),
+      ),
+    );
   },
 );
 
@@ -2676,8 +2741,9 @@ it.effect("publishes edits made before the restored settings watch is registered
                       Stream.concat(Stream.never),
                     );
                   }
-                  if (directory !== active) return fs.watch(directory, options);
-                  if (yield* Deferred.isDone(replaced)) {
+                  // The symlink itself never changes. A late native event for its creation
+                  // would publish the old value before the simulated replacement.
+                  if (directory === active && (yield* Deferred.isDone(replaced))) {
                     yield* Deferred.succeed(registering, undefined);
                     yield* Deferred.await(allowRegistration);
                   }

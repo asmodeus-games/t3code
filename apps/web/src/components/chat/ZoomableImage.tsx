@@ -67,6 +67,7 @@ export const ZoomableImageSurface = createContext<{
 });
 
 export interface ZoomableImageHandle {
+  rememberPan: () => void;
   pan: (key: string) => boolean;
 }
 
@@ -88,6 +89,7 @@ export function ZoomableImage({
 }) {
   const gt = useGT();
   const viewportRef = useRef<HTMLDivElement>(null);
+  const savedPan = useRef<ScrollToOptions | null>(null);
   const [mounted, setMounted] = useState(false);
   const [naturalSize, setNaturalSize] = useState({ width: 0, height: 0 });
   const view = useOwnerWindow();
@@ -131,6 +133,12 @@ export function ZoomableImage({
   useImperativeHandle(
     ref,
     () => ({
+      rememberPan() {
+        const viewport = viewportRef.current;
+        if (viewport && zoom > 1) {
+          savedPan.current = { left: viewport.scrollLeft, top: viewport.scrollTop };
+        }
+      },
       pan(key) {
         const viewport = viewportRef.current;
         if (!viewport || zoom <= 1) return false;
@@ -183,6 +191,11 @@ export function ZoomableImage({
   const attachViewport = (viewport: HTMLDivElement) => {
     viewportRef.current = viewport;
     setMounted(true);
+    // Drawing temporarily fits the image, which resets both scroll offsets.
+    if (!overlay && savedPan.current) {
+      viewport.scrollTo(savedPan.current);
+      savedPan.current = null;
+    }
     // Trackpad pinch arrives as a ctrlKey wheel; plain wheels pan through native overflow scrolling.
     // React's onWheel is passive and cannot stop the browser's own page zoom.
     const wheel = (event: WheelEvent) => {

@@ -18,6 +18,8 @@ import { use, useId, useState, useSyncExternalStore, type FormEvent, type ReactN
 
 import { updateClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
+import { isPageInView, subscribePageInView } from "../../lib/documentActivity";
+import { useOwnerWindow } from "../../lib/ownerWindow";
 import { useEnvironments } from "../../state/environments";
 import { environmentHostPressureAtom } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
@@ -39,12 +41,7 @@ import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { HiddenThreadContext } from "./backgroundThread";
 import { ThreadDetailsCollapsible } from "./ThreadDetailsCollapsible";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
-import {
-  MachineLoadRows,
-  readDocumentVisible,
-  readServerDocumentVisible,
-  subscribeDocumentVisibility,
-} from "./ThreadDetailsMachineLoad";
+import { MachineLoadRows } from "./ThreadDetailsMachineLoad";
 import {
   THREAD_DETAILS_PANEL_ICON_CLASS,
   THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS,
@@ -413,10 +410,10 @@ export function ThreadDetailsMachines({
 }) {
   const gt = useGT();
   const hiddenThread = use(HiddenThreadContext);
-  const documentVisible = useSyncExternalStore(
-    subscribeDocumentVisibility,
-    readDocumentVisible,
-    readServerDocumentVisible,
+  const view = useOwnerWindow();
+  const inView = useSyncExternalStore(
+    (listener) => subscribePageInView(listener, view),
+    () => isPageInView(view),
   );
   const { environments } = useEnvironments();
   const [adding, setAdding] = useState(false);
@@ -454,7 +451,7 @@ export function ThreadDetailsMachines({
           environmentId={environment.environmentId}
           label={environment.label}
           connected={environment.connection.phase === "connected"}
-          active={!hiddenThread && documentVisible}
+          active={!hiddenThread && inView}
           linkedConfigs={linkedOf(environment)}
           add={index === ordered.length - 1 ? add : null}
         />

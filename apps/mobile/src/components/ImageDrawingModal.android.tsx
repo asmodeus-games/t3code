@@ -213,11 +213,20 @@ function DrawingCanvas(props: {
               {props.marks.map((mark) => (
                 <Mark key={mark.id} path={mark.path} color={mark.color} width={mark.width} />
               ))}
-              {live && livePath ? (
-                <Mark path={livePath} color={live.color} width={live.width} />
-              ) : null}
             </G>
           </Svg>
+          {/* Its own layer: an Svg repaints all its paths when one changes, here on every move. */}
+          {live && livePath ? (
+            <Svg
+              width={screen.width}
+              height={screen.height}
+              style={{ position: "absolute", left: 0, top: 0 }}
+            >
+              <G transform={`translate(${view.x} ${view.y}) scale(${view.scale})`}>
+                <Mark path={livePath} color={live.color} width={live.width} />
+              </G>
+            </Svg>
+          ) : null}
         </View>
       ) : null}
     </View>
