@@ -289,7 +289,11 @@ describe("installRelayTelemetryEnabled", () => {
         return event.returnValue;
       };
       yield* installRelayTelemetryEnabled().pipe(
-        Effect.provideService(HostProcess.Environment, env),
+        // This fork sends nothing unless asked to.
+        Effect.provideService(
+          HostProcess.Environment,
+          Object.assign(env, { T3CODE_TELEMETRY_SAVED_CHOICE: "true" }),
+        ),
         Effect.provideService(DesktopShellEnvironment.DesktopShellEnvironment, {
           installIntoProcess: Effect.succeed(true),
           awaitDiscovery: Effect.succeed(true),

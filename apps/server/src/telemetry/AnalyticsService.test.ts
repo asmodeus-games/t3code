@@ -84,7 +84,11 @@ const sentBy = <E>(
                   WSL_DISTRO_NAME: "Acme-Client-Secret-Ubuntu",
                 }),
               ),
-              Layer.succeed(HostProcess.Environment, env),
+              // This fork sends nothing unless asked to; added in place because tests change `env`.
+              Layer.succeed(
+                HostProcess.Environment,
+                Object.assign(env, { T3CODE_TELEMETRY_SAVED_CHOICE: "true" }),
+              ),
               Layer.succeed(HostProcess.Platform, "linux"),
               Layer.succeed(HostProcess.Architecture, "arm64"),
               Layer.succeed(HttpClient.HttpClient, client),
@@ -493,7 +497,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
           Layer.provide(
             Layer.mergeAll(
               ServerConfig.ServerConfig.layerTest(process.cwd(), { prefix: "t3-telemetry-" }),
-              Layer.succeed(HostProcess.Environment, {}),
+              Layer.succeed(HostProcess.Environment, { T3CODE_TELEMETRY_SAVED_CHOICE: "true" }),
               Layer.succeed(
                 HttpClient.HttpClient,
                 HttpClient.make(() => Effect.never),

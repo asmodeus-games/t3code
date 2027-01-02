@@ -16,6 +16,7 @@ import { startElectronBrowserHost } from "./browser/ElectronBrowserHost";
 import { startBrowserProfileReporting } from "./browser/BrowserProfileReporter";
 import { startPreviewTitleRecording } from "./browserHistoryStore";
 import { setServerRelayTelemetry } from "./cloud/publicConfig";
+import { rememberOpenThread, restoreLastOpenThread } from "./lastOpenThread";
 import { startClientErrorReporting } from "./lib/clientErrorReporting";
 import { startTelemetry } from "./lib/telemetryFleet";
 import {
@@ -287,7 +288,10 @@ export function startAppServices(): AppRouter {
   startProviderAuthDelivery();
 
   // Electron loads the app from a file-backed shell, so hash history avoids path resolution issues.
-  const router = getRouter(isElectron ? createHashHistory() : createBrowserHistory());
+  const history = isElectron ? createHashHistory() : createBrowserHistory();
+  restoreLastOpenThread(history, window.localStorage);
+  const router = getRouter(history);
+  rememberOpenThread(router, window.localStorage);
 
   if (isElectron) {
     syncDocumentElectronPlatformClasses(navigator.platform);

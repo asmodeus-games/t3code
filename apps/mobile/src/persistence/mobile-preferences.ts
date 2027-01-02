@@ -216,6 +216,8 @@ export interface Preferences {
   readonly threadSearchHistory?: ReadonlyArray<string>;
   readonly pullRequestListFilters?: PullRequestListPreferences;
   readonly workspaceSelections?: WorkspaceSelections;
+  /** The chat on screen when the app last left the foreground. Null when there was none. */
+  readonly lastOpenThread?: WorkspaceSelections["threads"] | null;
   readonly pullRequestSavedViews?: ReadonlyArray<PullRequestSavedView>;
   readonly issueSavedViews?: ReadonlyArray<IssueSavedView>;
 }
@@ -332,6 +334,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     threadSearchHistory?: ReadonlyArray<string>;
     pullRequestListFilters?: PullRequestListPreferences;
     workspaceSelections?: WorkspaceSelections;
+    lastOpenThread?: WorkspaceSelections["threads"] | null;
     pullRequestSavedViews?: ReadonlyArray<PullRequestSavedView>;
     issueSavedViews?: ReadonlyArray<IssueSavedView>;
   } = {};
@@ -592,6 +595,12 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (isWorkspaceSelections(parsed.workspaceSelections)) {
     preferences.workspaceSelections = parsed.workspaceSelections;
+  }
+  if (
+    parsed.lastOpenThread === null ||
+    isWorkspaceSelections({ threads: parsed.lastOpenThread ?? undefined })
+  ) {
+    preferences.lastOpenThread = parsed.lastOpenThread;
   }
   if (Array.isArray(parsed.pullRequestSavedViews)) {
     preferences.pullRequestSavedViews = parsed.pullRequestSavedViews.filter(isPullRequestSavedView);

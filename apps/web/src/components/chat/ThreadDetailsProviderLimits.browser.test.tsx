@@ -115,3 +115,13 @@ it("folds the token numbers and keeps the total", async () => {
   await expect.element(page.getByText("Cached input")).not.toBeInTheDocument();
   await expect.element(tokens).toHaveTextContent("Tokens5.40K");
 });
+
+it("can refresh again after a refresh that got no answer", async () => {
+  await using _screen = await renderCard();
+  // No server is connected here, so the request fails.
+  const refresh = page.getByRole("button", { name: "Refresh limits" });
+  await refresh.click();
+  await expect.element(refresh).toBeEnabled();
+  await expect.element(refresh).toHaveAttribute("aria-busy", "false");
+  await expect.element(page.getByRole("button", { name: /^Claude/ })).toBeVisible();
+});

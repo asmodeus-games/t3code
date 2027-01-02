@@ -1,3 +1,34 @@
+> [!NOTE]
+> This is a personal fork of [pingdotgg/t3code](https://github.com/pingdotgg/t3code), not an official build. The links further down lead to the official downloads, which do not have the changes below.
+
+## What this fork adds
+
+**Usage**
+
+- Tokens used by each thread, shown beside the chat.
+- Tokens and cost per project folder on the Usage page. A wrong folder can be corrected there.
+- 5-hour and weekly limits of every provider beside the chat, with a reload button and a menu to hide providers.
+- CPU, GPU, memory and disk of the server and of computers linked over SSH.
+- Each part folds, and stays that way after a restart.
+
+**Drawing**
+
+- Take a screenshot of the browser or phone preview, draw on it, and add it to the message with a comment.
+- Draw on any picture in the chat while zoomed in, also on Android.
+
+**Everyday use**
+
+- The app opens on the thread that was open when you closed it.
+- Stashed prompts show which thread they came from, and open it.
+- The desktop and Android apps can update themselves from your own server.
+- The Android app can be installed next to the official one.
+
+**Privacy**
+
+- Usage reports to the makers of T3 Code are off and cannot be turned on in Settings. Only an [environment variable](./docs/user/telemetry.md) turns them on.
+
+---
+
 <p align="center">
   <a href="https://t3.codes">
     <img src="./assets/prod/t3-black-web-icon-192x192.png" width="80" height="80" alt="T3 Code logo" />

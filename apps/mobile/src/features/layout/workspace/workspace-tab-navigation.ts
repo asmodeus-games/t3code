@@ -153,6 +153,19 @@ function sameIssue(left: IssueSelection | undefined, right: Omit<IssueSelection,
   );
 }
 
+/** The chat a root route chain shows, also below another page; null on a list or a new chat. */
+export function openThreadIn(
+  routes: readonly RouteLike[],
+  previous: ThreadSelection | null,
+): ThreadSelection | null {
+  const shown = workspaceSelectionsIn(routes, {}).threads;
+  if (!shown) return null;
+  if (previous?.environmentId === shown.environmentId && previous.threadId === shown.threadId) {
+    return previous;
+  }
+  return { environmentId: shown.environmentId, threadId: shown.threadId };
+}
+
 /**
  * The page each tab shows in a root route chain: the newest chat, pull request and issue, and
  * the Settings page directly above the Settings route. Returns `previous` when nothing changed.

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  openThreadIn,
   workspaceSelectionsIn,
   workspaceTabNavigationState,
   workspaceTabPage,
@@ -172,4 +173,16 @@ describe("opening a workspace tab", () => {
       ),
     ).toEqual(["Home", "Settings", "SettingsEnvironments"]);
   });
+});
+
+it("keeps the chat on screen as the one to start on, and none once the list shows", () => {
+  const open = openThreadIn([home, thread], null);
+  expect(open).toEqual({ environmentId: "env", threadId: "thread-a" });
+  // The same object, so nothing is saved again.
+  expect(openThreadIn([home, thread, settings], open)).toBe(open);
+  const other = { ...thread, params: { environmentId: "env", threadId: "thread-b" } };
+  expect(openThreadIn([home, other], open)).toEqual(other.params);
+  expect(openThreadIn([home], open)).toBeNull();
+  const draft = { key: "draft", name: "Thread", params: { draft: { projectId: "project" } } };
+  expect(openThreadIn([home, draft], open)).toBeNull();
 });

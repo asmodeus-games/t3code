@@ -1,12 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
 import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
+import { refreshUsageLimits } from "@t3tools/client-runtime/state/usage";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { UsageLimitSourceSnapshots } from "@t3tools/contracts/providerUsageLimits";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { limitsNotice } from "@t3tools/shared/usageLimitsCopy";
 import { useGT, useMessages } from "gt-react";
 import { GaugeIcon, SlidersHorizontalIcon } from "lucide-react";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 
 import { useNowMinute } from "../../hooks/useNowMinute";
 import {
@@ -16,6 +17,7 @@ import {
 } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { providerClients } from "../settings/providerDriverMeta";
 import {
   Menu,
@@ -25,6 +27,7 @@ import {
   MenuPopup,
   MenuTrigger,
 } from "../ui/menu";
+import { RefreshIcon } from "../ui/refresh-icon";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { ThreadDetailsCollapsible } from "./ThreadDetailsCollapsible";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
@@ -86,13 +89,14 @@ export function ProviderLimits({
       <div className={cn("flex items-center", THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS)}>
         <GaugeIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden />
         <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>{gt`Usage limits`}</span>
+        <RefreshLimitsButton environmentId={environmentId} />
         <Menu>
           <MenuTrigger
             render={
               <ThreadDetailsControl
                 part="icon"
                 tone="muted"
-                className="ms-auto -me-1"
+                className="-me-1"
                 aria-label={gt`Choose providers`}
               />
             }
@@ -199,5 +203,35 @@ export function ProviderLimits({
           );
         })}
     </section>
+  );
+}
+
+/** Asks every provider for its limits again, like the button on the usage page. */
+function RefreshLimitsButton({ environmentId }: { readonly environmentId: EnvironmentId }) {
+  const gt = useGT();
+  const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
+    reportFailure: false,
+  });
+  const [refreshing, setRefreshing] = useState(false);
+  return (
+    <ThreadDetailsControl
+      part="icon"
+      tone="muted"
+      className="ms-auto"
+      aria-label={gt`Refresh limits`}
+      aria-busy={refreshing}
+      disabled={refreshing}
+      onClick={() => {
+        setRefreshing(true);
+        // A limit that could not be read says so in its own row.
+        void refreshUsageLimits(environmentId, () =>
+          refreshProviders({ environmentId, input: { limitsOnly: true, fresh: true } }),
+        )
+          .catch(() => undefined)
+          .finally(() => setRefreshing(false));
+      }}
+    >
+      <RefreshIcon size="sm" refreshing={refreshing} />
+    </ThreadDetailsControl>
   );
 }

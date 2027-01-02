@@ -1,3 +1,4 @@
+import type { DesktopBridge } from "@t3tools/contracts/ipc";
 import { useMessages } from "gt-react";
 import { useState } from "react";
 
@@ -11,6 +12,14 @@ import { confirmAndInstallLocalUpdate, downloadLocalUpdate } from "./sidebar/Sid
 import { Button } from "./ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 
+async function runUpdate(bridge: DesktopBridge, download: boolean) {
+  if (download) {
+    const version = await downloadLocalUpdate(bridge, { notifyDownloaded: false });
+    if (version === null) return;
+  }
+  await confirmAndInstallLocalUpdate(bridge, await bridge.getUpdateState());
+}
+
 /** Shows only while the desktop app has an update: one click downloads it, then asks to restart. */
 export function FloatingAppUpdate() {
   const state = useDesktopUpdateState();
@@ -23,19 +32,11 @@ export function FloatingAppUpdate() {
   if (action === "none" && !isDownloading) return null;
   const label = getDesktopUpdateButtonTooltip(state, messages);
 
-  const update = async () => {
+  const update = () => {
     const bridge = window.desktopBridge;
     if (!bridge || isPending || isDownloading) return;
     setIsPending(true);
-    try {
-      if (action === "download") {
-        const version = await downloadLocalUpdate(bridge, { notifyDownloaded: false });
-        if (version === null) return;
-      }
-      await confirmAndInstallLocalUpdate(bridge, await bridge.getUpdateState());
-    } finally {
-      setIsPending(false);
-    }
+    void runUpdate(bridge, action === "download").finally(() => setIsPending(false));
   };
 
   return (
@@ -50,7 +51,7 @@ export function FloatingAppUpdate() {
               size="icon-xl-pill"
               aria-label={label}
               aria-disabled={isDownloading || isPending}
-              onClick={() => void update()}
+              onClick={update}
             />
           }
         >
